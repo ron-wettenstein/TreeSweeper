@@ -1,0 +1,2 @@
+dataset,task,n,n_features,n_trees,max_depth,fast_seconds,naive_seconds,naive_estimated,speedup,max_abs_error
+diabetes,regression,442,10,40,5,0.506245,4.870669,False,9.621,3.070e-12

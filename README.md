@@ -1,0 +1,96 @@
+# fastfpi
+
+Fast **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** for tree ensembles — XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees.
+
+Standard permutation importance shuffles a feature at random and measures how much the model's error grows; because the shuffle is random, the result is noisy and people repeat it several times and average. **Expected** feature permutation importance is the value those repeats converge to — the exact average over *all* possible shuffles, with no randomness. For row-separable metrics (MSE, MAE, LogLoss, Accuracy, R²), `fastfpi` computes this exact expectation directly instead of sampling.
+
+Permutation importance normally requires re-predicting the whole model on many permuted copies of the data. `fastfpi` exploits the fact that a tree's prediction is **piecewise-constant in any single feature** — it only changes at that feature's split thresholds — to compute the same quantities in a single sweep. On data of size `n` with `F` features, and a model with `T` trees, `K` nodes per tree, and depth `D`, the naive approach takes `O(n²FTD)` whereas `fastfpi` requires only `O(nTKD)`. On a 100-tree, depth-5 model over 3000 rows it computes exact EFPI roughly two orders of magnitude faster than the brute-force baseline (the exact ratio depends on hardware and tree shape), matching it to machine precision.
+
+- **Exact** expected permutation importance for row-separable metrics (MSE, MAE, LogLoss, Accuracy, R²) — a closed form, no sampling.
+- A **sampled** path (reusing the same precomputed sweep) for metrics that couple rows non-affinely (AUC-ROC, F1, Precision).
+- **Full-resolution PDP** (every split point) for regressors and binary classifiers, including the classifier link (sigmoid).
+- Numerical features with **NaN** support (missing values route via the model's learned default directions).
+
+## Install
+
+```bash
+pip install numpy xgboost treelite scikit-learn
+```
+
+Then use the package from this directory (no packaging metadata yet — import `fastfpi` with the repo root on `sys.path`).
+
+## Quick start
+
+```python
+import numpy as np, xgboost as xgb
+from fastfpi import FastFPI, MSE, R2
+
+X = np.random.default_rng(0).normal(size=(2000, 6))
+y = np.sin(X[:, 0]) + X[:, 1] ** 2 - X[:, 2]
+model = xgb.XGBRegressor(n_estimators=100, max_depth=5).fit(X, y)
+
+fpi = FastFPI(model)
+
+# Exact expected permutation importance (row-separable metric -> closed form)
+importance = fpi.permutation_importance(X, y, metric=MSE())
+# -> {feature_index: importance}   (importance > 0 means the feature matters)
+
+# R² is also exact (it is affine in a row-separable sum)
+importance_r2 = fpi.permutation_importance(X, y, metric=R2())
+
+# Partial dependence at every split point
+pdp = fpi.pdp(X)                       # -> {feature_index: PDPResult}
+res = pdp[0]
+res.thresholds                         # split points of feature 0
+res.values                             # centered PDP value per interval
+res.nan_value                          # PDP value when feature 0 is NaN
+res.evaluate(np.array([0.0, 1.5, np.nan]))   # look up arbitrary values
+res.plot()                             # plot the PDP step function (needs matplotlib)
+```
+
+For binary classifiers, pass an `XGBClassifier`; predictions use the raw margin internally and the sigmoid link is applied at the metric/PDP boundary. Default metrics are `MSE` for regression and `LogLoss` for binary if none is given.
+
+## Metrics
+
+| Metric | Row-separable | Path |
+|---|---|---|
+| `MSE`, `MAE`, `LogLoss`, `Accuracy`, `R2`, `Recall` | yes | exact closed form |
+| `F1`, `Precision`, `AUCROC` | no | sampled (`repetitions` required) |
+
+A metric is exact when it's an affine function of a sum of per-row terms. This includes some surprises: `R2` (`SS_tot` is a label-only constant) and `Recall` (`TP/P`, and `P` is a label-only constant). `Precision`/`F1` are *not* exact — their denominators depend on the predicted-positive count, which varies under permutation.
+
+
+## How it works
+
+For each feature, `SplitValuePredictor` produces the full-model prediction for every constant interval of that feature via a telescoping sweep over its sorted split thresholds:
+
+- **Seed** (leftmost interval): `original − seed_model@X + seed_model@(value below the min threshold)`, where `seed_model` bundles the *topmost* sub-trees splitting on the feature so each tree's contribution is counted exactly once.
+- **Each threshold**: `running += group@th − group@prev`, where `group` bundles all sub-trees splitting on the feature at that threshold.
+- **NaN**: computed like the seed with the feature set to NaN (routes via the learned default direction).
+
+PDP averages these interval predictions; EFPI weights them by how many rows fall in each interval (exact path) or gathers them under random permutations (sampled path). See `fast_fpi.txt` for the full derivation.
+
+## Correctness
+
+Everything is validated against a brute-force oracle rather than hand-checked numbers:
+
+- `NaiveReference` — re-predicts the full model on explicitly modified data (exact n-replacement expectation, sampled shuffles). The fast paths match it to ~1e-14.
+- `SklearnReference` — cross-check against `sklearn.inspection.permutation_importance` / `partial_dependence`.
+
+```bash
+python -m pytest tests/test_correctness.py -q          # full suite
+python -m pytest tests/test_correctness.py -q -k nan   # NaN tests only
+```
+
+## Package layout
+
+| Module | Responsibility |
+|---|---|
+| `model_io.py` | Parse XGBoost → treelite (via JSON) → internal `TreeEnsemble` |
+| `tree_operations.py` | `Tree`/`TreeEnsemble`, `SubtreeBuilder`, the `SplitValuePredictor` sweep, GTIL prediction |
+| `pdp_and_fpi.py` | `Link`, metrics, and the public `FastFPI` API |
+| `reference.py` | `NaiveReference` (oracle) and `SklearnReference` (cross-check) |
+
+## Scope
+
+v1 targets **numerical features**, **regression and binary classification**, across XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees. Categorical splits and multiclass are rejected at parse time. Averaging ensembles (RandomForest / ExtraTrees) are converted to an equivalent additive form (`1/T` folded into the leaves; a binary classifier's per-class vector leaf collapsed to the positive-class probability), so the same algorithm handles them; a forest classifier therefore predicts a probability with an identity link (no sigmoid). Missing values are supported and follow the model's learned default directions. Prediction runs in float64 for an exact additive decomposition.
