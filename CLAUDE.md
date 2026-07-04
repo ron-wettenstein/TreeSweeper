@@ -11,10 +11,12 @@ v1 scope: numerical features only, regression and binary classification. No cate
 ## Commands
 
 ```bash
-python -m pytest tests/test_correctness.py -q      # full suite (~40s)
-python -m pytest tests/test_correctness.py -q -k efpi_exact   # single test by name
-python tests/test_correctness.py                   # run suite directly
+python -m pytest -q                                # whole suite (~47s): correctness + seed + future_work
+python -m pytest tests/test_correctness.py -q      # the core correctness file (~40s)
+python -m pytest -q -k efpi_exact                  # single test by name
 ```
+
+`pytest.ini` sets `pythonpath = . tests` and `testpaths = tests`, so tests import `fastfpi` and the shared `test_correctness` fixtures with no per-file `sys.path` setup — always invoke via `python -m pytest` from the repo root.
 
 Dependencies (no requirements file yet): `numpy`, `xgboost`, `treelite` (4.x), `scikit-learn`. Install with `pip install treelite scikit-learn`.
 

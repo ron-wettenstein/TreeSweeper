@@ -1,0 +1,6 @@
+# Cached benchmark datasets (downloaded / built at runtime by benchmarks/datasets.py)
+benchmarks/data/
+
+# Python bytecode cache
+__pycache__/
+*.pyc

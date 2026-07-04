@@ -6,20 +6,15 @@ Coverage is organized along two orthogonal axes sharing the same test bodies:
   * model coverage   -- every supported ensemble type (including NaN-containing
     data for the NaN-capable ones), with one task-appropriate metric.
 
-Run with: pytest -q   (or `python tests/test_correctness.py` for a quick check).
+Run with: pytest -q   (or `python -m pytest tests/test_correctness.py`).
 """
 from __future__ import annotations
-
-import os
-import sys
 
 import numpy as np
 import pytest
 import xgboost as xgb
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from fastfpi import (  
+from fastfpi import (
     AUCROC,
     Accuracy,
     F1,
@@ -256,7 +251,3 @@ def test_forest_rejects_nan_input(family, binary):
         FastFPI(model).pdp(X_nan)
     with pytest.raises(ValueError, match="NaN"):
         FastFPI(model).permutation_importance(X_nan, y, metric=MSE())
-
-
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q"]))
