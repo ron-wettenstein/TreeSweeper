@@ -1,2 +1,2 @@
-dataset,task,n,n_features,n_trees,max_depth,fast_seconds,naive_seconds,naive_estimated,speedup,max_abs_error
-yearmsd,regression,300000,90,100,6,400.671458,34861220.096704,True,87006.996,nan
+dataset,task,n,n_features,n_trees,max_depth,fast_seconds,naive_seconds,naive_estimated,speedup,sklearn_fpi_seconds,max_abs_error
+diabetes,regression,442,10,100,6,1.560865,10.175049,False,6.519,0.306672,3.183e-12

@@ -81,6 +81,7 @@ class BenchRow:
     naive_estimated: bool         # True => extrapolated via cost counting
     speedup: float
     max_abs_error: float          # vs full brute force (nan if not computed)
+    sklearn_fpi_seconds: float = float("nan")  # one sklearn permutation_importance, n_repeats=1 (nan if skipped)
 
 
 def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1) -> tuple[float, dict]:
@@ -88,6 +89,31 @@ def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1) -> tuple[f
     fpi.permutation_importance(X, y, metric=metric)   # warmup: builds/caches float64 model
     seconds = best_of(lambda: fpi.permutation_importance(X, y, metric=metric), repeats)
     return seconds, fpi.permutation_importance(X, y, metric=metric)
+
+
+def sklearn_scoring(task: str) -> str:
+    """scikit-learn scoring string matching ``default_metric`` (MSE / LogLoss)."""
+    return "neg_log_loss" if task == "binary" else "neg_mean_squared_error"
+
+
+def time_sklearn_fpi_seconds(model, X, y, task: str, repeats: int = 1) -> float:
+    """Wall-clock seconds for ONE scikit-learn ``permutation_importance`` with
+    ``n_repeats=1`` -- a baseline score plus a single permuted re-score per feature
+    (``F + 1`` full-model predictions total). This is the vanilla sklearn feature
+    importance a practitioner would run; we time exactly one repetition so it is
+    directly comparable to a single ``FastFPI.permutation_importance`` pass.
+
+    Best of ``repeats`` timings (default 1: measured once, since on the larger
+    datasets this baseline is slow and we only need its order of magnitude)."""
+    from fastfpi import SklearnReference
+
+    scoring = sklearn_scoring(task)
+    return best_of(
+        lambda: SklearnReference.permutation_importance(
+            model, X, y, scoring=scoring, n_repeats=1, random_state=0
+        ),
+        repeats,
+    )
 
 
 def estimate_naive_seconds(model, X, y, metric: ScoringFunction, repeats: int = 5) -> float:

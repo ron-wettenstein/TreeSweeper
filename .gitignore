@@ -4,3 +4,9 @@ benchmarks/data/
 # Python bytecode cache
 __pycache__/
 *.pyc
+
+# Packaging / build artifacts
+*.egg-info/
+build/
+dist/
+.pytest_cache/

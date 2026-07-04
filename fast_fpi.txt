@@ -1,124 +1,203 @@
 Expected Feature Permutation Importance
 
+
 Background
 Feature Permutation importance is a fundamental and widely used approach for global feature importance. The idea is to permute the values of each feature, run prediction on the premutated dataset, evaluated the accuracy of the premutated prediction using some evaluation metric (the default is R^2 in regression and accuracy in classifiers) and compare it to the accuracy of the original prediction. The feature permutation importance is permuted_accuracy - original_accuracy. On data with n rows and F features, and on a decision tree ensemble with T trees, K nodes per tree, L leaves per tree and max depth D the process takes O(nFTD).
 
+
 As the metric involves a random process (premutating the features) there is a variance in its result. To reduce the noise researchers run the process several times and take the average importance. On k repetitions the process takes O(nkFTD).
+
 
 The task at hand - Expected Feature Permutation Importance and PDP of classifiers.
 
+
 Ideally one wants to have the expected feature permutation importance over infinitely many repeats. As the data is finite there is a finite amount of permutations and this metric can be computed. On data of size n there is n! many permutations. 
+
 
 Here the problem split into two cases. 
 On evaluation metrics that can be computed row by row (we call them row-linear evaluation functions), such as MSE, we care about the expected permuted value per row. When focusing on a single row and a single feature f1 we can observe that during all permutations f1 can be replaced with each value of f1 in the data. That means it can be replaced with n different values, each of them with a chance of 1/n. So to compute the expected feature permutation importance we need to replace each feature of each row with all the other feature values in the data. Naively this will take O(n*nFTD) - same complexity as repeating the FPI process n times. In this work we will present an O(nTKD + TLD*D) algorithm for this task.
 
+
 On evaluation metrics that have to be computed on the entire datasets, like R^2 - the default for regressors and accuracy - the default for classifiers, the task is harder (as we have n! Permutation options, each potentially providing different result, instead of just n options in the row-linear evaluation functions case) and we failed to compute the expected FPI fast. Using preprocessing we did manage to significantly improve the complexity of computing the FPI over many repeats. From complexity O(nrFTD), where r is the number of repeats, we reached O(nrF +  nTKD + TLD*D). Our main drawback is the need for O(nTK) memory in the worst case. We believe that limitation can be addressed using better algorithmics and/or combination of ours and the native approach (for example use the naive approach only for the feature with many split values). 
 
+
 Additionally we will use the same algorithm to efficiently compute Partial Dependence Plots of classifiers. Unlike regressors, classifiers apply a sigmoid function over their resulting predictions (over the sum of the reached leaves during the prediction). This makes the prediction of a classifier non linear and complicates things. For example SHAP computation over classifiers is NP-Hard. Woodelf SHAP computation as well as PDP computation use the raw prediction value of classifiers, ignoring the log and the end. In this paper we will use the proposed algorithm to compute the PDP values including the log function efficiently. 
+________________
+
 
 Needed Definition:
+
 
 Sub Tree
 Given a node n lets look at the path from the root to this node. Mark (r=n1, n2, .., n). 
 A sub decision tree of node n is a decision tree that includes:
-The node n
-All the children (and grand children) of node n
-The path from n to the root.
-The nodes in the path from n to the root have now one child missing. For example if for nodes n2 and n3 in the path n2.left=n3 than n2.right is missing. We will complete all these missing nodes with leaves with value 0. E.g. n2.right will be set to a zero value leaf.
+* The node n
+* All the children (and grand children) of node n
+* The path from n to the root.
+* The nodes in the path from n to the root have now one child missing. For example if for nodes n2 and n3 in the path n2.left=n3 than n2.right is missing. We will complete all these missing nodes with leaves with value 0. E.g. n2.right will be set to a zero value leaf.
+
 
 Prediction Path:
 The path a row travels in its prediction.
 
+
 Intuition
 Lets sort all feature f values in the dataset and run the prediction sequentially from the lowest to the highest feature. Looking on the prediction paths in the trees of the ensemble, two important properties arise:
-Let's take all the split values in the tree for feature f and sort them. Mark them as th_1, …., th_n. For any two feature values th_i <= v_1, v_2 <= th_{i+1} the prediction is the same (and these also the prediction paths).
-Looking at the prediction paths, each node enters and exits the prediction path exactly once during the process. Once a precision turns right instead of left and leaves the left child, it will never come back to this left child node again.
+1. Let's take all the split values in the tree for feature f and sort them. Mark them as th_1, …., th_n. For any two feature values th_i <= v_1, v_2 <= th_{i+1} the prediction is the same (and these also the prediction paths).
+2. Looking at the prediction paths, each node enters and exits the prediction path exactly once during the process. Once a precision turns right instead of left and leaves the left child, it will never come back to this left child node again.
+
 
 We use these two properties. For each node in each tree (Overall O(TK) nodes) we pass the length D prediction path that includes it with all the n rows of the data. The complexity is thus O(nTKD). Additional overhead of the algorithm that depends on the ensemble size is O(TLD^2). Overall complexity is O(nTKD + TLD^2).
 
+
 Interesting story about our thought process: We were inspired by the MSSP (Multiple-Source Shortest Paths) algorithm for planar graphs (that given a face build for each node on this face a shortest path spanning tree from this node to all other nodes in the graph). A main idea of the approach is that each edge “enters” and “exits” the constructed tree only once throughout the process. This idea inspired us and lead to the algorithm we present here. We think this is a nice example how classical algorithms in graph theory can inspire advancements in ML in general and decision trees in particular. 
+________________
+
 
 The main helper algorithm
 It’s a generator that for each feature f and each split value of f returns the prediction value of the given dataset when f is set to that split value.
 
+
 The algorithm gets an XGBoost model ‘model’, and a data ‘data’
 It uses treelite to build sub trees and run predictions on them.
 
+
 split_v_preds(model, data)
-original_pred = model.predict(data)
-Gather the split values of all the features. Have a dict that map each feature with the nodes that split on this feature. This list is also sorted by split value.
-Per feature f in data:
-For each node that split on F build its sub tree, order this sub tree list by the split value.
-Build a decision tree ensemble model m_f with all these sub trees.
-pred_with_min_f_value = original_pred - m_f.predict(data) + m_f.predict(data.assign({f: min(split_values[f])-0.001}))
-pre_split_v= min(split_values[f])-0.001
-preds_f = []
-For each node that split on the feature and its sub tree:
-old_pred = sub_tree.predict(data.assign({f: prev_split_v}))
-new_pred = sub_tree.predict(data.assign({f: node.split_v}))
-pre_split_v = node.split_v
-split_v_prediction = preds_f[-1] - old_pred + new_pred
-yield node.feature, node.split_v, split_v_prediction 
+1. original_pred = model.predict(data)
+2. Gather the split values of all the features. Have a dict that map each feature with the nodes that split on this feature. This list is also sorted by split value.
+3. Per feature f in data:
+   1. For each node that split on F build its sub tree, order this sub tree list by the split value.
+   2. Build a decision tree ensemble model m_f with all these sub trees.
+   3. pred_with_min_f_value = original_pred - m_f.predict(data) + m_f.predict(data.assign({f: min(split_values[f])-0.001}))
+   4. yield node.feature, min(split_values[f])-0.001, pred_with_min_f_value 
+   5. pred_with_nan = original_pred - m_f.predict(data) + 
+m_f.predict(data.assign({f: np.nan}))
+   6. yield node.feature, np.NaN, pred_with_nan 
+   7. pre_split_v= min(split_values[f])-0.001
+   8. preds_f = []
+   9. For each node that split on the feature and its sub tree:
+   1. old_pred = sub_tree.predict(data.assign({f: prev_split_v}))
+   2. new_pred = sub_tree.predict(data.assign({f: node.split_v}))
+   3. pre_split_v = node.split_v
+   4. split_v_prediction = preds_f[-1] - old_pred + new_pred
+   5. yield node.feature, node.split_v, split_v_prediction 
+
+
+Notes:
+   1. Step 3b has a bug in its current form. We need to drop the subtrees on feature f and node n that include a parent of node n that also split on feature f.
+   2. In case there are 2 or more nodes on the same feature and threshold we should treat them together in f loop. In the same iteration we should do sub_tree.predict in all of them and add the result (in lines i. and ii.)
+
+
+
+
+________________
+
 
 The algorithms
 
+
 Full PDP Regressors:
 fullPDPRegressors(model, data):
-points = {}
-center = model.predict(data).mean()
-For f, v, preds in split_v_preds(model, data):
-points[f][v] = preds.mean() - center
+   1. points = {}
+   2. center = model.predict(data).mean()
+   3. For f, v, preds in split_v_preds(model, data):
+   1. points[f][v] = preds.mean() - center
+
 
 Full PDP Classifiers:
 fullPDPClassifiers(model, data):
-points = {}
-center = sigmoid(model.predict(data)).mean()
-For f, v, preds in split_v_preds(model, data):
-points[f][v] = sigmoid(preds).mean() - center
+   1. points = {}
+   2. center = sigmoid(model.predict(data)).mean()
+   3. For f, v, preds in split_v_preds(model, data):
+   1. points[f][v] = sigmoid(preds).mean() - center
+
 
 PDP Regressors / PDP Classifiers:
 PDP(model, data, x_values):
-split_points_values = {}
-points = fullPDPRegressors(model, data) / fullPDPClassifiers(model, data)
-For f in x_values:
-for v in x_values[v]:
-Fetch the value from split_points_values[f] (The item with split values closest to v) and save in points.
+   1. split_points_values = {}
+   2. points = fullPDPRegressors(model, data) / fullPDPClassifiers(model, data)
+   3. For f in x_values:
+   1. for v in x_values[v]:
+   1. Fetch the value from split_points_values[f] (The item with split values closest to v) and save in points.
+
 
 Expected Feature Permutation Importance Given a row-linear function (e.g. MSE):
 The algorithm gets an XGBoost model model, a data ‘data’ and a row-linear evaluation metric ‘eval’ (the default is MSE). For classifiers the eval should include sigmoid inside it, see note below:
 EFPI_linear_eval(model, data, eval):
-original_pred = model.predict(data)
-orig_eval = eval(truth, original_pred)
-Gather the split values of all the features. Have a value_counts of the occurrences of the split values in the data: For each feature f, we bin the data by the split values and count how many values there are at each bin. This count is ordered by the split values (so the item i in the list matches the item i in the list created in a.). The idea is simple - the prediction doesn't change between any two adjusted split values.
-expected_premutated_eval = 0
-For f, v, preds in split_v_preds(model, data):
-current_eval = eval(truth, preds)
-expected_premutated_eval  += current_eval * vc[f][v] / len(data)
+   1. original_pred = model.predict(data)
+   2. orig_eval = eval(truth, original_pred)
+   3. Gather the split values of all the features. Have a value_counts of the occurrences of the split values in the data: For each feature f, we bin the data by the split values and count how many values there are at each bin. This count is ordered by the split values (so the item i in the list matches the item i in the list created in a.). The idea is simple - the prediction doesn't change between any two adjusted split values.
+   4. expected_premutated_eval[f] = 0 (for all f in data)
+   5. For f, v, preds in split_v_preds(model, data):
+   1. current_eval = eval(truth, preds)
+   2. expected_premutated_eval[f]  += current_eval * vc[f][v] / len(data)
 (vc was computed in 3)
-return expected_premutated_eval  - orig_eval
+      6. expected_premutated_eval[f]  -= orig_eval (for all f in data)
+      7. Return expected_permutated_eval
+
+
 Classifiers: All predictions return the raw prediction value - the sum values of the reached leaves. To support classifiers, simply pass an eval function that applies log on the given predictions before computing the evaluation function. E.g. rmse_classifiers(p1, p2) -> RMSE(log(p1), log(p2)).
+
+
 
 
 Feature Permutation Importance Given non row-linear functions (e.g. R^2, Accuracy):
 Eval is a non linear function (also not row-linear) it gets two series (truth and prediction) and returns values. In classifiers it includes the sigmoid
 EFPI_non_linear_eval(model, data, eval, repetitions):
-original_pred = model.predict(data)
-orig_eval = eval(truth, original_pred)
-FPI = {}
-For f, v, preds in split_v_preds(model, data):
-When f is a new feature:
-Prepare for the new f:
-Build a dataframe splits_preds with row per each data row and column per each feature split value
-Process the old f:
-FPI_f = 0
-For i in range(repetitions):
-shuffle_values = data[old_f].shuffle()
-split_indexes = shuffle_values.bins(old_f split values)
-Use numpy indexing on the dataframe “with row per each data row and column per each feature split value” to fetch the prediction values of this shuffle. The idea is simple - the prediction doesn't change between any two adjusted split values.
-On the predictions form the previous step apply the eval func and save the result to variable a
-FPI_f = (a - orig_eval)/repetitions
-FPI[old_f] = FPI_f
-split_preds[v] = preds
-return FPI
+      8. original_pred = model.predict(data)
+      9. orig_eval = eval(truth, original_pred)
+      10. FPI = {}
+      11. For f, v, preds in split_v_preds(model, data):
+      1. When f is a new feature:
+      1. Prepare for the new f:
+      1. Build a dataframe splits_preds with row per each data row and column per each feature split value
+      2. Process the old f:
+      1. FPI_f = 0
+      2. For i in range(repetitions):
+      1. shuffle_values = data[old_f].shuffle()
+      2. split_indexes = shuffle_values.bins(old_f split values)
+      3. Use numpy indexing on the dataframe “with row per each data row and column per each feature split value” to fetch the prediction values of this shuffle. The idea is simple - the prediction doesn't change between any two adjusted split values.
+      4. On the predictions form the previous step apply the eval func and save the result to variable a
+      5. FPI_f = (a - orig_eval)/repetitions
+      3. FPI[old_f] = FPI_f
+      2. split_preds[v] = preds
+      12. return FPI
 
 
+________________
+
+
+Implementation Details (as implemented)
+
+This section documents how the released implementation realizes split_v_preds (the main helper) and the algorithms above. It refines the pseudocode; it does not change its structure.
+
+
+Supported models
+XGBoost, LightGBM and scikit-learn HistGradientBoosting are additive GBDTs and are used directly. RandomForest and ExtraTrees are averaging ensembles and are first converted to additive form: 1/T is folded into every leaf, and a binary classifier's [p0, p1] vector leaf is collapsed to p1 (probability, identity link). After this every model is a single-output additive ensemble and everything downstream is identical. v1 scope is numerical features only, regression and binary classification; multiclass is rejected at parse time. Models are parsed via treelite.
+
+
+The seed model (this is the fix referenced in Note 1)
+Steps 3.3-3.6 must not use m_f (the ensemble of all f-subtrees): under nested same-feature splits that double-counts a tree's contribution. They use instead a "seed model" built from the TOPMOST f-nodes only: for every node that splits on f and has NO ancestor that also splits on f, take its sub tree (as defined in "Needed Definitions"), and build the ensemble of these sub trees. The topmost sub trees have pairwise-disjoint reach, so each source tree contributes its f-part exactly once. With seed_pred = seed_model.predict(data):
+   - leftmost interval:  original_pred - seed_pred + seed_model.predict(data.assign({f: below_min}))
+   - NaN bin:            original_pred - seed_pred + seed_model.predict(data.assign({f: NaN}))
+The incremental telescoping loop (step 3.9) is unchanged in spirit: it uses ALL f-nodes, each with its full descendant sub tree, processed in split-value order.
+
+
+Probe values (no fixed epsilon)
+"below the min split value" is np.nextafter(min_th, -inf), not min_th - 0.001: a fixed epsilon is not magnitude-safe (it can vanish against large thresholds). The split operator also differs by source - XGBoost uses '<', LightGBM/sklearn use '<='. The first value that routes RIGHT at a threshold th is therefore th itself for '<', and np.nextafter(th, +inf) for '<='; the incremental loop's new_pred is probed at that "go-right" value.
+
+
+NaN handling
+NaN is its own bin, always yielded last for each feature. A NaN routes via the tree's learned default direction, so the NaN prediction is computed exactly like the seed (topmost sub trees) with f := NaN. Models that reject NaN inputs (RandomForest / ExtraTrees) skip the NaN bin entirely and raise if the data contains NaN.
+
+
+Raw margins and the link
+Every prediction in the sweep is a raw margin (the sum of reached-leaf values, pre-sigmoid); the additive decomposition is only valid on raw margins. base_score lives on the full model only; every seed / sub tree / per-threshold model carries base_score 0. For binary classifiers the sigmoid link is applied only at the metric / PDP boundary (as already shown in fullPDPClassifiers and the "log inside eval" note), never inside the sweep.
+
+
+Numeric precision
+The leaf accumulation and the telescoping sweep run in float64, and the full model is rebuilt in float64, so the fast result matches the brute force to ~1e-14 (float32 summation drifts in the additive decomposition). The model still routes splits at its native precision: XGBoost compares inputs after casting them to float32, so input rows are rounded to the source model's split precision (float32 for XGBoost, float64 for LightGBM/sklearn) at every entry point. Without this rounding, float64 rows compared against float32-derived thresholds flip boundary rows into different leaves than the deployed model.
+
+
+Exact vs sampled metrics
+The row-linear path (EFPI_linear_eval) is exact for MSE, MAE, LogLoss, Accuracy, R^2 (its SS_tot is a label-only constant) and Recall (TP/P, with P a label-only constant). The remaining common metrics are not row-linear and use the sampled estimator (EFPI_non_linear_eval): F1 and Precision (their denominators depend on the varying predicted-positive count) and AUCROC (pairwise). Note Recall is exact while Precision and F1 are not.
