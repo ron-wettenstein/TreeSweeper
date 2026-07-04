@@ -29,8 +29,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastfpi import F1, FastFPI
-from fastfpi.reference import SklearnReference
+from fastefpi import F1, FastFPI
+from fastefpi.reference import SklearnReference
 from benchmarks import datasets
 from benchmarks.common import best_of, machine_spec, train_xgb
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`fastfpi` computes **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** on XGBoost ensembles orders of magnitude faster than the naive approach (~100× vs exact brute force on a 100-tree depth-5 model over 3000 rows; ratio varies with hardware and tree shape). The algorithm spec and intuition live in `fast_fpi.txt` — read it before changing core logic.
+`fastefpi` computes **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** on XGBoost ensembles orders of magnitude faster than the naive approach (~100× vs exact brute force on a 100-tree depth-5 model over 3000 rows; ratio varies with hardware and tree shape). The algorithm spec and intuition live in `fast_fpi.txt` — read it before changing core logic.
 
 v1 scope: numerical features only, regression and binary classification. No categorical splits; multiclass is rejected at parse time. NaN routes via learned default directions and gets its own bin (the last interval of every feature's sweep) — except for models that reject NaN inputs (`TreeEnsemble.supports_nan=False`, currently RandomForest/ExtraTrees): those skip the NaN bin, their `PDPResult.nan_value` is `None`, and NaN in `X` raises at the sweep.
 
@@ -17,7 +17,7 @@ python -m pytest tests/test_correctness.py -q      # the core correctness file (
 python -m pytest -q -k efpi_exact                  # single test by name
 ```
 
-Packaging lives in `pyproject.toml` (setuptools backend, `name = "fastfpi"`). Core deps: `numpy`, `treelite` (4.x), `scikit-learn`, `xgboost`. Extras: `lightgbm` (LightGBM loading), `future-work` (`tl2cgen`), `test` (`pytest` + `lightgbm`). The `[tool.pytest.ini_options]` table sets `pythonpath = [".", "tests"]` and `testpaths = ["tests"]`, so test files import `fastfpi` and the shared `test_correctness` fixtures with no per-file `sys.path` setup and no `__main__` runners — always invoke via `python -m pytest` from the repo root.
+Packaging lives in `pyproject.toml` (setuptools backend, `name = "fastefpi"`). Core deps: `numpy`, `treelite` (4.x), `scikit-learn`, `xgboost`. Extras: `lightgbm` (LightGBM loading), `future-work` (`tl2cgen`), `test` (`pytest` + `lightgbm`). The `[tool.pytest.ini_options]` table sets `pythonpath = [".", "tests"]` and `testpaths = ["tests"]`, so test files import `fastefpi` and the shared `test_correctness` fixtures with no per-file `sys.path` setup and no `__main__` runners — always invoke via `python -m pytest` from the repo root.
 
 ## Core algorithm (the part that needs multiple files to understand)
 

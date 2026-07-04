@@ -26,7 +26,7 @@ from test_correctness import (  # reuse the data/model makers and model matrix
     _xgboost_estimator,
 )
 
-from fastfpi import (
+from fastefpi import (
     AUCROC,
     Accuracy,
     F1,
@@ -39,7 +39,7 @@ from fastfpi import (
     R2,
     Recall,
 )
-from fastfpi.future_work.interval_dfs import TraversalFPI
+from fastefpi.future_work.interval_dfs import TraversalFPI
 
 ATOL = 1e-4          # vs the brute-force oracle (same as the main suite)
 TIGHT_ATOL = 1e-9    # vs FastFPI: same float64 backend, only summation order differs
@@ -55,7 +55,7 @@ def _assert_dict_close(a: dict, b: dict, atol: float):
 # Tight agreement with FastFPI on every supported model type
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("family,binary,nan", _ALL_MODEL_CASES)
-def test_predict_matches_fastfpi(family, binary, nan):
+def test_predict_matches_fastefpi(family, binary, nan):
     model, X, _ = _make_fitted_model(family, binary, nan)
     np.testing.assert_allclose(
         TraversalFPI(model).predict(X), FastFPI(model).predict(X), atol=TIGHT_ATOL
@@ -63,7 +63,7 @@ def test_predict_matches_fastfpi(family, binary, nan):
 
 
 @pytest.mark.parametrize("family,binary,nan", _ALL_MODEL_CASES)
-def test_pdp_matches_fastfpi(family, binary, nan):
+def test_pdp_matches_fastefpi(family, binary, nan):
     model, X, _ = _make_fitted_model(family, binary, nan)
     ours = TraversalFPI(model).pdp(X, centered=True)
     reference = FastFPI(model).pdp(X, centered=True)
@@ -79,7 +79,7 @@ def test_pdp_matches_fastfpi(family, binary, nan):
 
 
 @pytest.mark.parametrize("family,binary,nan", _ALL_MODEL_CASES)
-def test_efpi_exact_matches_fastfpi(family, binary, nan):
+def test_efpi_exact_matches_fastefpi(family, binary, nan):
     model, X, y = _make_fitted_model(family, binary, nan)
     metric = LogLoss() if binary else MSE()
     ours = TraversalFPI(model).permutation_importance(X, y, metric=metric)
@@ -88,7 +88,7 @@ def test_efpi_exact_matches_fastfpi(family, binary, nan):
 
 
 @pytest.mark.parametrize("family,binary,nan", _BINARY_MODEL_CASES)
-def test_efpi_sampled_matches_fastfpi(family, binary, nan):
+def test_efpi_sampled_matches_fastefpi(family, binary, nan):
     # Same feature order and rng.permutation draw count as FastFPI -> identical
     # permutations under a shared seed; margins agree to float64 rounding.
     model, X, y = _make_fitted_model(family, binary, nan)

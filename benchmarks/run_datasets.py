@@ -1,4 +1,4 @@
-"""Table 1: exact EFPI on real datasets -- fastfpi vs the exact brute force.
+"""Table 1: exact EFPI on real datasets -- fastefpi vs the exact brute force.
 
 Datasets span size regimes (see ``datasets.py``):
   * diabetes, california  (tier "exact")    -- the full brute force is run; the

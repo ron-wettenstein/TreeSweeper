@@ -21,7 +21,7 @@ On evaluation metrics that can be computed row by row (we call them row-linear e
 On evaluation metrics that have to be computed on the entire datasets, like R^2 - the default for regressors and accuracy - the default for classifiers, the task is harder (as we have n! Permutation options, each potentially providing different result, instead of just n options in the row-linear evaluation functions case) and we failed to compute the expected FPI fast. Using preprocessing we did manage to significantly improve the complexity of computing the FPI over many repeats. From complexity O(nrFTD), where r is the number of repeats, we reached O(nrF +  nTKD + TLD*D). Our main drawback is the need for O(nTK) memory in the worst case. We believe that limitation can be addressed using better algorithmics and/or combination of ours and the native approach (for example use the naive approach only for the feature with many split values). 
 
 
-Additionally we will use the same algorithm to efficiently compute Partial Dependence Plots of classifiers. Unlike regressors, classifiers apply a sigmoid function over their resulting predictions (over the sum of the reached leaves during the prediction). This makes the prediction of a classifier non linear and complicates things. For example SHAP computation over classifiers is NP-Hard. Woodelf SHAP computation as well as PDP computation use the raw prediction value of classifiers, ignoring the log and the end. In this paper we will use the proposed algorithm to compute the PDP values including the log function efficiently. 
+Additionally we will use the same algorithm to efficiently compute Partial Dependence Plots of classifiers. Unlike regressors, classifiers apply a sigmoid function over their resulting predictions (over the sum of the reached leaves during the prediction). This makes the prediction of a classifier non linear and complicates things. For example SHAP computation over classifiers is NP-Hard. Woodelf SHAP computation as well as PDP computation use the raw prediction value of classifiers, ignoring the sigmoid at the end. In this paper we will use the proposed algorithm to compute the PDP values including the sigmoid function efficiently. 
 ________________
 
 
@@ -43,7 +43,7 @@ The path a row travels in its prediction.
 
 Intuition
 Lets sort all feature f values in the dataset and run the prediction sequentially from the lowest to the highest feature. Looking on the prediction paths in the trees of the ensemble, two important properties arise:
-1. Let's take all the split values in the tree for feature f and sort them. Mark them as th_1, …., th_n. For any two feature values th_i <= v_1, v_2 <= th_{i+1} the prediction is the same (and these also the prediction paths).
+1. Let's take all the split values in the tree for feature f and sort them. Mark them as th_1, …., th_s. For any two feature values th_i <= v_1, v_2 <= th_{i+1} the prediction is the same (and these also the prediction paths).
 2. Looking at the prediction paths, each node enters and exits the prediction path exactly once during the process. Once a precision turns right instead of left and leaves the left child, it will never come back to this left child node again.
 
 
@@ -136,7 +136,7 @@ EFPI_linear_eval(model, data, eval):
       7. Return expected_permutated_eval
 
 
-Classifiers: All predictions return the raw prediction value - the sum values of the reached leaves. To support classifiers, simply pass an eval function that applies log on the given predictions before computing the evaluation function. E.g. rmse_classifiers(p1, p2) -> RMSE(log(p1), log(p2)).
+Classifiers: All predictions return the raw prediction value - the sum values of the reached leaves. To support classifiers, simply pass an eval function that applies sigmoid on the given predictions before computing the evaluation function. E.g. rmse_classifiers(p1, p2) -> RMSE(sigmoid(p1), sigmoid(p2)).
 
 
 

@@ -1,10 +1,10 @@
-# fastfpi
+# fastefpi
 
 Fast **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** for tree ensembles — XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees.
 
-Standard permutation importance shuffles a feature at random and measures how much the model's error grows; because the shuffle is random, the result is noisy and people repeat it several times and average. **Expected** feature permutation importance is the value those repeats converge to — the exact average over *all* possible shuffles, with no randomness. For row-separable metrics (MSE, MAE, LogLoss, Accuracy, R²), `fastfpi` computes this exact expectation directly instead of sampling.
+Standard permutation importance shuffles a feature at random and measures how much the model's error grows; because the shuffle is random, the result is noisy and people repeat it several times and average. **Expected** feature permutation importance is the value those repeats converge to — the exact average over *all* possible shuffles, with no randomness. For row-separable metrics (MSE, MAE, LogLoss, Accuracy, R²), `fastefpi` computes this exact expectation directly instead of sampling.
 
-Permutation importance normally requires re-predicting the whole model on many permuted copies of the data. `fastfpi` exploits the fact that a tree's prediction is **piecewise-constant in any single feature** — it only changes at that feature's split thresholds — to compute the same quantities in a single sweep. On data of size `n` with `F` features, and a model with `T` trees, `K` nodes per tree, and depth `D`, the naive approach takes `O(n²FTD)` whereas `fastfpi` requires only `O(nTKD)`. On a 100-tree, depth-5 model over 3000 rows it computes exact EFPI roughly two orders of magnitude faster than the brute-force baseline (the exact ratio depends on hardware and tree shape), matching it to machine precision.
+Permutation importance normally requires re-predicting the whole model on many permuted copies of the data. `fastefpi` exploits the fact that a tree's prediction is **piecewise-constant in any single feature** — it only changes at that feature's split thresholds — to compute the same quantities in a single sweep. On data of size `n` with `F` features, and a model with `T` trees, `K` nodes per tree, and depth `D`, the naive approach takes `O(n²FTD)` whereas `fastefpi` requires only `O(nTKD)`. On a 100-tree, depth-5 model over 3000 rows it computes exact EFPI roughly two orders of magnitude faster than the brute-force baseline (the exact ratio depends on hardware and tree shape), matching it to machine precision.
 
 - **Exact** expected permutation importance for row-separable metrics (MSE, MAE, LogLoss, Accuracy, R²) — a closed form, no sampling.
 - A **sampled** path (reusing the same precomputed sweep) for metrics that couple rows non-affinely (AUC-ROC, F1, Precision).
@@ -17,13 +17,13 @@ Permutation importance normally requires re-predicting the whole model on many p
 pip install numpy xgboost treelite scikit-learn
 ```
 
-Then use the package from this directory (no packaging metadata yet — import `fastfpi` with the repo root on `sys.path`).
+Then use the package from this directory (no packaging metadata yet — import `fastefpi` with the repo root on `sys.path`).
 
 ## Quick start
 
 ```python
 import numpy as np, xgboost as xgb
-from fastfpi import FastFPI, MSE, R2
+from fastefpi import FastFPI, MSE, R2
 
 X = np.random.default_rng(0).normal(size=(2000, 6))
 y = np.sin(X[:, 0]) + X[:, 1] ** 2 - X[:, 2]

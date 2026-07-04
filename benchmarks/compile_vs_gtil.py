@@ -35,8 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import tl2cgen
 
-from fastfpi.model_io import load_model
-from fastfpi.tree_operations import SubtreeBuilder, gtil_predict
+from fastefpi.model_io import load_model
+from fastefpi.tree_operations import SubtreeBuilder, gtil_predict
 from benchmarks.common import machine_spec
 
 TOOLCHAIN = "gcc"

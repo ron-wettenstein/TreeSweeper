@@ -3,7 +3,7 @@ requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fastfpi"
+name = "fastefpi"
 version = "0.1.0"
 description = "Fast expected feature permutation importance (EFPI) and partial dependence plots (PDP) on gradient-boosted tree ensembles."
 requires-python = ">=3.10"
@@ -24,10 +24,10 @@ future-work = ["tl2cgen"]               # experimental single-ensemble backend
 test = ["pytest", "lightgbm"]           # full test suite (exercises every model family)
 
 [tool.setuptools.packages.find]
-include = ["fastfpi*"]                  # ships fastfpi and fastfpi.future_work; excludes tests/ and benchmarks/
+include = ["fastefpi*"]                  # ships fastefpi and fastefpi.future_work; excludes tests/ and benchmarks/
 
 [tool.pytest.ini_options]
-# Repo root (for `import fastfpi` without an install) and tests/ (for the shared
+# Repo root (for `import fastefpi` without an install) and tests/ (for the shared
 # `test_correctness` fixtures reused across test modules) on sys.path, so test
 # files need no per-file sys.path setup. Always invoke via `python -m pytest`.
 pythonpath = [".", "tests"]

@@ -23,8 +23,8 @@ from typing import Callable
 
 import numpy as np
 
-from fastfpi import FastFPI, MSE, LogLoss, NaiveReference
-from fastfpi.scoring import ScoringFunction
+from fastefpi import FastFPI, MSE, LogLoss, NaiveReference
+from fastefpi.scoring import ScoringFunction
 
 
 def best_of(fn: Callable[[], object], repeats: int = 1) -> float:
@@ -105,7 +105,7 @@ def time_sklearn_fpi_seconds(model, X, y, task: str, repeats: int = 1) -> float:
 
     Best of ``repeats`` timings (default 1: measured once, since on the larger
     datasets this baseline is slow and we only need its order of magnitude)."""
-    from fastfpi import SklearnReference
+    from fastefpi import SklearnReference
 
     scoring = sklearn_scoring(task)
     return best_of(
