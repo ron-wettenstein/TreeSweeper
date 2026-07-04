@@ -27,7 +27,7 @@ from fastfpi import FastFPI, MSE, LogLoss, NaiveReference
 from fastfpi.scoring import ScoringFunction
 
 
-def best_of(fn: Callable[[], object], repeats: int = 3) -> float:
+def best_of(fn: Callable[[], object], repeats: int = 1) -> float:
     """Best (min) wall-clock time over ``repeats`` runs, in seconds."""
     best = float("inf")
     for _ in range(repeats):
@@ -83,7 +83,7 @@ class BenchRow:
     max_abs_error: float          # vs full brute force (nan if not computed)
 
 
-def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 3) -> tuple[float, dict]:
+def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1) -> tuple[float, dict]:
     fpi = FastFPI(model)
     fpi.permutation_importance(X, y, metric=metric)   # warmup: builds/caches float64 model
     seconds = best_of(lambda: fpi.permutation_importance(X, y, metric=metric), repeats)

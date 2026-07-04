@@ -42,7 +42,7 @@ def main():
     p.add_argument("--repeats", type=int, default=100)
     p.add_argument("--trees", type=int, default=100)
     p.add_argument("--depth", type=int, default=6)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 
     feature_index = CALIFORNIA_FEATURES.index(args.feature)

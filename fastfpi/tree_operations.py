@@ -268,10 +268,12 @@ class SubtreeBuilder:
         base = list(self.ens.base_scores) if self.ens.base_scores else [0.0]
         return self._build_model(node_lists, base_scores=base)
 
-    def seed_model(self, feature: int) -> treelite.Model:
-        """Ensemble of the *topmost* f-node sub-trees (no f-ancestor). Their
-        reach is pairwise disjoint, so each tree's f-contribution is counted
-        exactly once -> no double counting in the seed."""
+    def original_seed_alg(self, feature: int) -> treelite.Model:
+        """Backup of the original seed construction: one treelite tree per *topmost*
+        f-node sub-tree (no f-ancestor). Correct, but shatters each source tree into
+        many small treelite trees (re-encoding each root->f-node path), which inflates
+        the tree count GTIL predict cost scales with. Kept as the equivalence oracle
+        for :meth:`seed_model`."""
         node_lists = []
         for sn in self.ens.splits_by_feature()[feature]:
             t = self.ens.trees[sn.tree_idx]
@@ -280,10 +282,75 @@ class SubtreeBuilder:
             node_lists.append(self._subtree_node_list(t, sn.node_id))
         return self._build_model(node_lists)
 
-    def threshold_groups(self, feature: int) -> list[tuple[float, treelite.Model]]:
-        """One ``(threshold, ensemble)`` per *distinct* threshold, sorted
-        ascending. Each ensemble bundles every sub-tree splitting on ``feature``
-        at that threshold, so duplicate thresholds collapse to a single predict."""
+    def _subtree_has_feature(
+        self, tree: Tree, node: int, feature: int, memo: dict[int, bool]
+    ) -> bool:
+        """Whether the subtree rooted at ``node`` contains any split on ``feature``.
+        Memoized per tree so the whole seed-tree build stays O(nodes)."""
+        if node in memo:
+            return memo[node]
+        if tree.is_leaf(node):
+            result = False
+        elif int(tree.feature[node]) == feature:
+            result = True
+        else:
+            result = self._subtree_has_feature(tree, int(tree.left[node]), feature, memo) or \
+                self._subtree_has_feature(tree, int(tree.right[node]), feature, memo)
+        memo[node] = result
+        return result
+
+    def _seed_tree_node_list(self, tree: Tree, feature: int) -> list[dict]:
+        """One merged seed tree for ``tree`` (which must contain an f-split): the
+        original split skeleton down to the topmost f-nodes, with every branch that
+        leads to no f-split pruned to a zero leaf, and the full original subtree kept
+        as-is at (and below) each topmost f-node.
+
+        Equivalent, row for row, to summing this tree's topmost-f-node sub-trees from
+        :meth:`original_seed_alg`, but encodes the shared skeleton once and keeps
+        branch points as a single node -> far fewer treelite trees and nodes."""
+        memo: dict[int, bool] = {}
+        nodes: list[Optional[dict]] = []
+
+        def build(slot: int, orig: int) -> None:
+            if tree.is_leaf(orig) or int(tree.feature[orig]) == feature:
+                # leaf, or a topmost f-node: keep this node and its whole subtree as-is
+                # (everything below an f-node is f-dependent -> Class A).
+                _copy_subtree(nodes, tree, slot, orig)
+                return
+            # skeleton node: no f-ancestor (recursion guarantees it), has an f-descendant.
+            left, right = int(tree.left[orig]), int(tree.right[orig])
+            left_slot, right_slot = _alloc(nodes), _alloc(nodes)
+            nodes[slot] = _split_node(tree, orig, left_slot, right_slot)
+            for child_slot, child in ((left_slot, left), (right_slot, right)):
+                if self._subtree_has_feature(tree, child, feature, memo):
+                    build(child_slot, child)
+                else:  # branch with no f-split -> prune to a zero leaf
+                    nodes[child_slot] = {"leaf": True, "value": 0.0}
+
+        build(_alloc(nodes), 0)  # root == key 0
+        return nodes  # type: ignore[return-value]
+
+    def seed_nodelists(self, feature: int) -> list[list[dict]]:
+        """Merged seed-tree node lists, one per source tree that splits on
+        ``feature`` (see :meth:`_seed_tree_node_list`). Raw node lists so the
+        single-ensemble path can transform them (assign / negate) before building."""
+        tree_indices = sorted({sn.tree_idx for sn in self.ens.splits_by_feature()[feature]})
+        return [
+            self._seed_tree_node_list(self.ens.trees[ti], feature) for ti in tree_indices
+        ]
+
+    def seed_model(self, feature: int) -> treelite.Model:
+        """Ensemble of merged seed trees, one per source tree that splits on
+        ``feature`` (see :meth:`_seed_tree_node_list`). Each source tree's
+        f-contribution is counted exactly once -> no double counting in the seed.
+        Semantically equal to :meth:`original_seed_alg` but with far fewer treelite
+        trees, which is what GTIL predict cost scales with."""
+        return self._build_model(self.seed_nodelists(feature))
+
+    def threshold_group_nodelists(self, feature: int) -> list[tuple[float, list[list[dict]]]]:
+        """One ``(threshold, [node_list, ...])`` per *distinct* threshold, sorted
+        ascending, bundling every sub-tree splitting on ``feature`` at that threshold.
+        Raw node lists, for the single-ensemble path to assign/negate before building."""
         groups: dict[float, list[list[dict]]] = {}
         for sn in self.ens.splits_by_feature()[feature]:
             t = self.ens.trees[sn.tree_idx]
@@ -293,7 +360,15 @@ class SubtreeBuilder:
             groups.setdefault(sn.threshold, []).append(
                 self._subtree_node_list(t, sn.node_id)
             )
-        return [(th, self._build_model(groups[th])) for th in sorted(groups)]
+        return [(th, groups[th]) for th in sorted(groups)]
+
+    def threshold_groups(self, feature: int) -> list[tuple[float, treelite.Model]]:
+        """One ``(threshold, ensemble)`` per *distinct* threshold, sorted
+        ascending. Each ensemble bundles every sub-tree splitting on ``feature``
+        at that threshold, so duplicate thresholds collapse to a single predict."""
+        return [
+            (th, self._build_model(nls)) for th, nls in self.threshold_group_nodelists(feature)
+        ]
 
 
 # --------------------------------------------------------------------------- #
@@ -304,6 +379,24 @@ def gtil_predict(model: treelite.Model, X: np.ndarray) -> np.ndarray:
     bypasses sigmoid/softmax so the leaf sums remain additive."""
     pred = treelite.gtil.predict(model, X, pred_margin=True)
     return np.asarray(pred).reshape(X.shape[0], -1)[:, 0]
+
+
+#: Row count above which the per-feature sweep shows a tqdm progress bar (when a
+#: ``progress_desc`` is given and tqdm is installed). Big-data runs only.
+PROGRESS_ROW_THRESHOLD = 100_000
+
+
+def _maybe_progress(features: list, n_rows: int, desc: Optional[str]):
+    """Wrap the per-feature loop in a tqdm bar for large data (``n_rows`` over
+    :data:`PROGRESS_ROW_THRESHOLD`) when ``desc`` is set and tqdm is available;
+    otherwise return ``features`` unchanged. Keeps tqdm an optional dependency."""
+    if desc is None or n_rows <= PROGRESS_ROW_THRESHOLD:
+        return features
+    try:
+        from tqdm.auto import tqdm
+    except ImportError:
+        return features
+    return tqdm(features, desc=desc, unit="feat")
 
 
 # --------------------------------------------------------------------------- #
@@ -330,6 +423,9 @@ class SplitValuePredictor:
         where the group bundles all sub-trees sharing threshold ``th``. Because a
         sub-tree contains its full descendant subtree and thresholds are processed
         in global sorted order, nested f-splits are handled correctly.
+
+    ``fastfpi.single_ensemble.SingleEnsemblePredictor`` is an alternative backend that
+    computes the same stream from ONE compiled multi-target ensemble.
     """
 
     def __init__(self, ensemble: TreeEnsemble):
@@ -344,7 +440,9 @@ class SplitValuePredictor:
             return float(np.nextafter(np.float64(th), np.inf))
         return float(th)
 
-    def iter_split_predictions(self, X: np.ndarray) -> Iterator[SplitPrediction]:
+    def iter_split_predictions(
+        self, X: np.ndarray, progress_desc: Optional[str] = None
+    ) -> Iterator[SplitPrediction]:
         X = self.ens.prepare_input(X)
         if not self.ens.supports_nan and np.isnan(X).any():
             raise ValueError(
@@ -353,7 +451,8 @@ class SplitValuePredictor:
             )
         original_pred = gtil_predict(self.full, X)
         data = X.copy()  # shared probe buffer; only column f is mutated, restored per feature
-        for f in self.ens.features_with_splits():
+        features = _maybe_progress(self.ens.features_with_splits(), X.shape[0], progress_desc)
+        for f in features:
             threshold_groups = self.builder.threshold_groups(f)
             seed_model = self.builder.seed_model(f)
             seed_pred_at_X = gtil_predict(seed_model, X)
@@ -361,7 +460,8 @@ class SplitValuePredictor:
             f_lowest = float(np.nextafter(np.float64(min_th), -np.inf))  # routes all f-splits left
 
             data[:, f] = f_lowest
-            running = original_pred - seed_pred_at_X + gtil_predict(seed_model, data)
+            seed_at_lowest_f_value = gtil_predict(seed_model, data)
+            running = original_pred - seed_pred_at_X + seed_at_lowest_f_value
             yield SplitPrediction(f, 0, None, running.copy())
 
             previous_th = f_lowest
@@ -380,12 +480,13 @@ class SplitValuePredictor:
                 # like the seed (topmost sub-trees count each f-tree once); reaching a
                 # topmost f-node is f-independent, so the decomposition holds for NaN too.
                 data[:, f] = np.nan
-                nan_pred = original_pred - seed_pred_at_X + gtil_predict(seed_model, data)
+                seed_at_nan_value = gtil_predict(seed_model, data)
+                nan_pred = original_pred - seed_pred_at_X + seed_at_nan_value
                 yield SplitPrediction(f, len(threshold_groups) + 1, float("nan"), nan_pred.copy(), is_nan=True)
             data[:, f] = X[:, f]  # restore before moving to the next feature
 
     def matrix_per_feature(
-        self, X: np.ndarray
+        self, X: np.ndarray, progress_desc: Optional[str] = None
     ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
         """Yields ``(feature, thresholds[s], predictions[n, s+2])``. Columns 0..s are
         the finite intervals (``interval_index``); column s+1 is the NaN bin (always
@@ -394,7 +495,7 @@ class SplitValuePredictor:
         current_feature: Optional[int] = None
         interval_preds: list[np.ndarray] = []
         thresholds: list[float] = []
-        for split_pred in self.iter_split_predictions(X):
+        for split_pred in self.iter_split_predictions(X, progress_desc=progress_desc):
             if current_feature is not None and split_pred.feature != current_feature:
                 yield current_feature, np.array(thresholds, dtype=np.float64), np.column_stack(
                     interval_preds

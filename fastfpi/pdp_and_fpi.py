@@ -124,7 +124,7 @@ class FastFPI:
         # feature -> (thresholds, per-interval PDP values)
         pdp_by_feature: dict[int, tuple[list[float], list[float]]] = {}
         nan_values: dict[int, float] = {}  # absent when the model rejects NaN
-        for split_pred in self._svp.iter_split_predictions(X):
+        for split_pred in self._svp.iter_split_predictions(X, progress_desc="PDP"):
             if wanted_features is not None and split_pred.feature not in wanted_features:
                 continue
             pdp_value = float(to_prediction(split_pred.predictions, self.is_classifier).mean()) - center
@@ -175,7 +175,7 @@ class FastFPI:
         n_rows = X.shape[0]
         expected_score: dict[int, float] = {}
         interval_row_counts = np.empty(0, dtype=np.intp)
-        for split_pred in self._svp.iter_split_predictions(X):
+        for split_pred in self._svp.iter_split_predictions(X, progress_desc="EFPI (exact)"):
             if split_pred.feature not in expected_score:  # first interval of a new feature
                 expected_score[split_pred.feature] = 0.0
                 thresholds = self.ensemble.distinct_thresholds(split_pred.feature)
@@ -195,7 +195,9 @@ class FastFPI:
         baseline_score = metric(y, self.predict(X))
         n_rows = X.shape[0]
         importance: dict[int, float] = {}
-        for feature, thresholds, interval_preds in self._svp.matrix_per_feature(X):
+        for feature, thresholds, interval_preds in self._svp.matrix_per_feature(
+            X, progress_desc="EFPI (sampled)"
+        ):
             # Permuting the column == permuting its precomputed bin ids (NaN
             # included), so we bin once and the rest is fancy indexing into
             # `interval_preds`.

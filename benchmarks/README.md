@@ -17,7 +17,7 @@ Not part of the shipped package. Extra deps: `pandas`, `matplotlib`, `requests`.
 | `run_datasets.py`      | `results/datasets.csv` | **Table 1** — exact EFPI vs brute force on 3 datasets (small→large) |
 | `run_scaling.py`       | `results/scaling_depth.csv` | data for the depth figure (LightGBM, depths 3→30) |
 | `plot.py`              | `results/scaling_depth.png` | **Fig 1** speedup vs tree depth |
-| `plot_convergence.py`  | `results/convergence_california_*.png` | **Fig 2** — sklearn's sampled FPI converges to our exact expectation |
+| `plot_convergence.py`  | `results/convergence_california_*.png` | **Fig 2** — sklearn's sampled FPI converges to our exact expectation (LightGBM, native float64 → exact agreement) |
 | `run_sklearn.py`       | `results/sklearn_tasks.csv` | **Table 3** — PDP + sampled-F1 vs scikit-learn |
 
 ## Datasets (one per size regime)
