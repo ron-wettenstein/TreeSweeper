@@ -424,8 +424,8 @@ class SplitValuePredictor:
         sub-tree contains its full descendant subtree and thresholds are processed
         in global sorted order, nested f-splits are handled correctly.
 
-    ``fastfpi.single_ensemble.SingleEnsemblePredictor`` is an alternative backend that
-    computes the same stream from ONE compiled multi-target ensemble.
+    ``fastfpi.future_work.single_ensemble.SingleEnsemblePredictor`` is an alternative
+    backend that computes the same stream from ONE compiled multi-target ensemble.
     """
 
     def __init__(self, ensemble: TreeEnsemble):
