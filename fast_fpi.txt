@@ -68,19 +68,19 @@ split_v_preds(model, data)
 3. Per feature f in data:
    1. For each node that split on F build its sub tree, order this sub tree list by the split value.
    2. Build a decision tree ensemble model m_f with all these sub trees.
-   3. pred_with_min_f_value = original_pred - m_f.predict(data) + m_f.predict(data.assign({f: min(split_values[f])-0.001}))
-   4. yield node.feature, min(split_values[f])-0.001, pred_with_min_f_value 
-   5. pred_with_nan = original_pred - m_f.predict(data) + 
-m_f.predict(data.assign({f: np.nan}))
-   6. yield node.feature, np.NaN, pred_with_nan 
-   7. pre_split_v= min(split_values[f])-0.001
-   8. preds_f = []
-   9. For each node that split on the feature and its sub tree:
-   1. old_pred = sub_tree.predict(data.assign({f: prev_split_v}))
-   2. new_pred = sub_tree.predict(data.assign({f: node.split_v}))
-   3. pre_split_v = node.split_v
-   4. split_v_prediction = preds_f[-1] - old_pred + new_pred
-   5. yield node.feature, node.split_v, split_v_prediction 
+   3. below_min = np.nextafter(min(split_values[f]), -inf)
+   4. pred_with_min_f_value = original_pred - m_f.predict(data) + m_f.predict(data.assign({f: below_min}))
+   5. yield node.feature, below_min, pred_with_min_f_value
+   6. prev_split_v = below_min
+   7. running = pred_with_min_f_value
+   8. For each node that split on the feature and its sub tree:
+      1. old_pred = sub_tree.predict(data.assign({f: prev_split_v}))
+      2. new_pred = sub_tree.predict(data.assign({f: node.split_v}))
+      3. prev_split_v = node.split_v
+      4. running = running - old_pred + new_pred
+      5. yield node.feature, node.split_v, running
+   9. pred_with_nan = original_pred - m_f.predict(data) + m_f.predict(data.assign({f: np.nan}))
+   10. yield node.feature, np.NaN, pred_with_nan
 
 
 Notes:
