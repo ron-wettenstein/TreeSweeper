@@ -37,18 +37,20 @@ dense-matrix contract and the fused EFPI / PDP consumers (see
 """
 from __future__ import annotations
 
+from typing import Iterator, Optional
+
 import numpy as np
 from numba import njit
 
-from fastefpi.model_io import load_model
-from fastefpi.pdp_and_fpi import bin_ids, to_prediction
-from fastefpi.scoring import LogLoss, MSE, ScoringFunction
-from fastefpi.future_work.numba_forest import (
+from fastefpi.core.model_operations import SplitPrediction
+from fastefpi.core.result_types import PDPResult, to_prediction
+from fastefpi.scoring import R2, Recall, ScoringFunction
+from fastefpi.algorithms.base import EFPIAlgorithm
+from fastefpi.algorithms.numba_forest import (
     MODE_EFPI,
     MODE_MATRIX,
     MODE_PDP,
     NumbaEngineBase,
-    NumbaFPIMixin,
     _fused_loss_spec,
     _row_efpi_score,
     _row_pdp_accumulate,
@@ -185,78 +187,92 @@ class PathSweepEngine(NumbaEngineBase):
     _sweep_kernel = staticmethod(path_sweep_kernel)
 
 
-class PathSweepFPI(NumbaFPIMixin):
-    """Drop-in ``FastFPI`` replacement running on the per-row path-sweep engine."""
+class PathSweepAlgorithm(EFPIAlgorithm):
+    """Compiled per-row path-sweep engine (``approach="path_sweep"``).
+
+    Supplies the split-prediction stream from the numba engine's native dense per-feature
+    matrices, and overrides the exact-EFPI and PDP paths with fused in-kernel consumers
+    for the built-in row-linear metrics -- the loss / link is evaluated only where the
+    margin changes and the full ``(n, s+2)`` matrix is never materialized. Custom metrics
+    fall back to the shared streaming consumer; the sampled path is the shared one
+    unchanged (so it stays bit-for-bit with the other engines under a shared seed)."""
 
     _engine_cls = PathSweepEngine
 
     def __init__(self, model):
-        self.ensemble = load_model(model)
-        self.is_classifier = self.ensemble.is_classifier
+        self._load(model)
         self._engine = self._engine_cls(self.ensemble)
 
-    def predict_margin(self, X) -> np.ndarray:
+    # -- prediction + split-prediction streams ------------------------------- #
+    def predict_margin(self, X: np.ndarray) -> np.ndarray:
         return self._engine.predict_margin(X)
 
-    def predict(self, X) -> np.ndarray:
-        return to_prediction(self.predict_margin(X), self.is_classifier)
+    def matrix_per_feature(self, X, progress_desc: Optional[str] = None):
+        """Native dense per-feature matrices straight from the compiled sweep."""
+        yield from self._engine.feature_matrices(X)
 
-    def permutation_importance(self, X, y, metric=None, repetitions=None, random_state=None):
-        if metric is None:
-            metric = LogLoss() if self.is_classifier else MSE()
-        X = self.ensemble.prepare_input(X)
-        y = np.asarray(y)
+    def iter_split_predictions(
+        self, X: np.ndarray, progress_desc: Optional[str] = None
+    ) -> Iterator[SplitPrediction]:
+        """Per-interval stream, drained from the native dense matrices. Only the shared
+        generic consumers use this (custom metrics); the built-in metrics take the fused
+        paths below."""
+        for feature, thresholds, margins in self.matrix_per_feature(X, progress_desc):
+            s = thresholds.shape[0]
+            yield SplitPrediction(feature, 0, None, margins[:, 0].copy())
+            for k in range(1, s + 1):
+                yield SplitPrediction(feature, k, float(thresholds[k - 1]), margins[:, k].copy())
+            if self.ensemble.supports_nan:
+                yield SplitPrediction(
+                    feature, s + 1, float("nan"), margins[:, s + 1].copy(), is_nan=True
+                )
 
-        if metric.is_row_linear:
-            return self._efpi_linear(X, y, metric)
-        if repetitions is None:
-            raise ValueError(
-                "A non-row-separable scoring function (e.g. F1, AUCROC) requires "
-                "`repetitions` for the sampled estimator."
+    # -- fused overrides ----------------------------------------------------- #
+    def pdp(self, X, features=None, centered: bool = True) -> dict[int, PDPResult]:
+        wanted_features = None if features is None else set(features)
+        per_feature, full_margin = self._engine.pdp_fused(X, self.is_classifier, wanted_features)
+        center = (
+            float(np.mean(to_prediction(full_margin, self.is_classifier))) if centered else 0.0
+        )
+        results: dict[int, PDPResult] = {}
+        for feature, thresholds, bin_means in per_feature:
+            values = bin_means - center
+            if self.ensemble.supports_nan:
+                finite_values, nan_value = values[:-1], float(values[-1])
+            else:
+                finite_values, nan_value = values, None
+            results[feature] = PDPResult(
+                feature,
+                thresholds,
+                np.ascontiguousarray(finite_values),
+                nan_value,
+                self.ensemble.searchsorted_side,
             )
-        rng = np.random.default_rng(random_state)
-        return self._efpi_sampled(X, y, metric, repetitions, rng)
+        return results
 
-    def _efpi_linear(self, X, y, metric: ScoringFunction) -> dict[int, float]:
-        """Override to provide generic fallback for unknown row-linear metrics."""
+    def _efpi_exact(self, X, y, metric: ScoringFunction) -> dict[int, float]:
         spec = _fused_loss_spec(metric)
-        if spec is not None:
-            return super()._efpi_linear(X, y, metric)
-        return self._efpi_linear_generic_fallback(X, y, metric)
-
-    def _efpi_linear_generic_fallback(self, X, y, metric: ScoringFunction) -> dict[int, float]:
-        """Dense matrix fallback for unknown row-linear metrics."""
-        baseline_score = metric(y, self.predict(X))
-        n_rows = X.shape[0]
+        if spec is None:  # custom row-linear metric -> shared streaming consumer
+            return super()._efpi_exact(X, y, metric)
+        loss_id, param = spec
+        y = np.asarray(y, dtype=np.float64)
+        expected_primitive, full_margin = self._engine.efpi_fused(
+            X, y, loss_id, param, self.is_classifier
+        )
+        baseline_score = metric(y, to_prediction(full_margin, self.is_classifier))
+        n = X.shape[0]
+        metric_type = type(metric)
         importance: dict[int, float] = {}
-        for feature, thresholds, interval_preds in self._engine.feature_matrices(X):
-            preds = to_prediction(interval_preds, self.is_classifier)
-            per_interval_scores = np.array([metric(y, preds[:, i]) for i in range(preds.shape[1])])
-            per_interval_counts = np.bincount(
-                bin_ids(X[:, feature], thresholds, self.ensemble.searchsorted_side),
-                minlength=len(per_interval_scores)
-            )
-            expected_score = (per_interval_scores * per_interval_counts).sum() / n_rows
-            importance[feature] = metric.signed_importance(expected_score - baseline_score)
-        return importance
-
-    def _efpi_sampled(self, X, y, metric: ScoringFunction, repetitions: int, rng) -> dict[int, float]:
-        baseline_score = metric(y, self.predict(X))
-        n_rows = X.shape[0]
-        importance: dict[int, float] = {}
-        for feature, thresholds, interval_preds in self._engine.feature_matrices(X):
-            row_bins = bin_ids(X[:, feature], thresholds, self.ensemble.searchsorted_side)
-            preds = to_prediction(interval_preds, self.is_classifier)
-
-            perms = np.empty((repetitions, n_rows), dtype=np.intp)
-            for rep in range(repetitions):
-                perms[rep] = rng.permutation(n_rows)
-            permuted_bins = row_bins[perms]
-            permuted_margins = interval_preds[np.arange(n_rows)[None, :], permuted_bins]
-            permuted_preds = to_prediction(permuted_margins, self.is_classifier)
-
-            score_sum = 0.0
-            for rep in range(repetitions):
-                score_sum += metric(y, permuted_preds[rep])
-            importance[feature] = metric.signed_importance(score_sum / repetitions - baseline_score)
+        for feature, primitive_mean in expected_primitive.items():
+            if metric_type is R2:
+                # R2 = 1 - SS_res / SS_tot with label-only SS_tot; primitive is E[MSE]
+                ss_tot = float(np.sum((y - y.mean()) ** 2))
+                expected = 1.0 - n * primitive_mean / ss_tot if ss_tot > 0 else 0.0
+            elif metric_type is Recall:
+                # primitive is E[TP] / n; P is label-only
+                positives = float(np.sum(y == 1))
+                expected = n * primitive_mean / positives if positives > 0 else 0.0
+            else:  # MSE / MAE / LogLoss / Accuracy: primitive is the metric itself
+                expected = primitive_mean
+            importance[feature] = metric.signed_importance(expected - baseline_score)
         return importance

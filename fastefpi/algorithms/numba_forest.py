@@ -20,9 +20,10 @@ the per-(row, tree) core loop:
     matrix.
 
 Engines subclass :class:`NumbaEngineBase` and provide ``_sweep_kernel`` with the
-shared signature (see :mod:`path_sweep`); :class:`NumbaFPIMixin` routes the
-public API to the fused paths for the built-in row-linear metrics and falls
-back to the dense-matrix path for anything else. Everything runs in float64 on
+shared signature (see :mod:`path_sweep`). The owning algorithm
+(:class:`fastefpi.algorithms.path_sweep.PathSweepAlgorithm`) routes the public API to
+the fused paths (``efpi_fused`` / ``pdp_fused``) for the built-in row-linear metrics and
+falls back to the shared consumers for anything else. Everything runs in float64 on
 ``prepare_input``-rounded rows, matching the GTIL backend to summation order.
 
 All kernels are deliberately **single-threaded** (``@njit`` without
@@ -36,9 +37,9 @@ from typing import Iterator, Optional
 import numpy as np
 from numba import njit
 
-from fastefpi.pdp_and_fpi import PDPResult, interval_counts, to_prediction
+from fastefpi.core.model_operations import TreeEnsemble
+from fastefpi.core.result_types import interval_counts
 from fastefpi.scoring import MAE, MSE, Accuracy, LogLoss, R2, Recall, ScoringFunction
-from fastefpi.tree_operations import TreeEnsemble
 
 # sweep-kernel modes
 MODE_MATRIX = 0  # write the dense (n, s+2) margin matrix
@@ -434,7 +435,7 @@ class NumbaEngineBase:
 
 
 # --------------------------------------------------------------------------- #
-# Public-API mixin: route to the fused paths where possible
+# Metric -> fused loss primitive
 # --------------------------------------------------------------------------- #
 def _fused_loss_spec(metric: ScoringFunction) -> Optional[tuple[int, float]]:
     """(loss_id, param) when the metric maps to a fused primitive, else None.
@@ -451,61 +452,3 @@ def _fused_loss_spec(metric: ScoringFunction) -> Optional[tuple[int, float]]:
     if metric_type is Recall:
         return LOSS_TP, 0.0
     return None
-
-
-class NumbaFPIMixin:
-    """Overrides the dense-matrix consumers of ``TraversalFPI`` with the fused
-    in-kernel ones for built-in metrics / PDP; anything else falls through to
-    the generic matrix path."""
-
-    def pdp(self, X, features=None, centered: bool = True) -> dict[int, PDPResult]:
-        wanted_features = None if features is None else set(features)
-        per_feature, full_margin = self._engine.pdp_fused(
-            X, self.is_classifier, wanted_features
-        )
-        center = (
-            float(np.mean(to_prediction(full_margin, self.is_classifier)))
-            if centered else 0.0
-        )
-        results: dict[int, PDPResult] = {}
-        for feature, thresholds, bin_means in per_feature:
-            values = bin_means - center
-            if self.ensemble.supports_nan:
-                finite_values, nan_value = values[:-1], float(values[-1])
-            else:
-                finite_values, nan_value = values, None
-            results[feature] = PDPResult(
-                feature,
-                thresholds,
-                np.ascontiguousarray(finite_values),
-                nan_value,
-                self.ensemble.searchsorted_side,
-            )
-        return results
-
-    def _efpi_linear(self, X, y, metric: ScoringFunction) -> dict[int, float]:
-        spec = _fused_loss_spec(metric)
-        if spec is None:  # unknown metric: generic dense-matrix path
-            return super()._efpi_linear(X, y, metric)
-        loss_id, param = spec
-        y = np.asarray(y, dtype=np.float64)
-        expected_primitive, full_margin = self._engine.efpi_fused(
-            X, y, loss_id, param, self.is_classifier
-        )
-        baseline_score = metric(y, to_prediction(full_margin, self.is_classifier))
-        n = X.shape[0]
-        metric_type = type(metric)
-        importance: dict[int, float] = {}
-        for feature, primitive_mean in expected_primitive.items():
-            if metric_type is R2:
-                # R2 = 1 - SS_res / SS_tot with label-only SS_tot; primitive is E[MSE]
-                ss_tot = float(np.sum((y - y.mean()) ** 2))
-                expected = 1.0 - n * primitive_mean / ss_tot if ss_tot > 0 else 0.0
-            elif metric_type is Recall:
-                # primitive is E[TP] / n; P is label-only
-                positives = float(np.sum(y == 1))
-                expected = n * primitive_mean / positives if positives > 0 else 0.0
-            else:  # MSE / MAE / LogLoss / Accuracy: primitive is the metric itself
-                expected = primitive_mean
-            importance[feature] = metric.signed_importance(expected - baseline_score)
-        return importance

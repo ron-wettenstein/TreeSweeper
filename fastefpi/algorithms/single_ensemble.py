@@ -1,6 +1,6 @@
 """Single-ensemble backend for the split-prediction sweep.
 
-An alternative to :meth:`fastefpi.tree_operations.SplitValuePredictor.iter_split_predictions`
+An alternative to :meth:`fastefpi.core.model_operations.SplitValuePredictor.iter_split_predictions`
 that produces the identical ``SplitPrediction`` stream, but folds every per-feature /
 per-threshold ``gtil_predict`` into ONE compiled multi-target ensemble.
 
@@ -35,13 +35,15 @@ from typing import Iterator, Optional
 import numpy as np
 import treelite
 
-from fastefpi.tree_operations import (
+from fastefpi.core.model_operations import (
     SplitPrediction,
     SubtreeBuilder,
     TreeEnsemble,
     _alloc,
     _maybe_progress,
+    gtil_predict,
 )
+from fastefpi.algorithms.base import EFPIAlgorithm
 
 
 # --------------------------------------------------------------------------- #
@@ -358,3 +360,28 @@ class SingleEnsemblePredictor:
                 yield SplitPrediction(f, k, float(feature_thresholds[k - 1]), M[:, k].copy())
             if self.ens.supports_nan:
                 yield SplitPrediction(f, s + 1, float("nan"), M[:, s + 1].copy(), is_nan=True)
+
+
+# --------------------------------------------------------------------------- #
+# Algorithm wrapper
+# --------------------------------------------------------------------------- #
+class SingleEnsembleAlgorithm(EFPIAlgorithm):
+    """Single compiled multi-target ensemble engine (``approach="single_ensemble"``).
+
+    Wraps :class:`SingleEnsemblePredictor`, which emits the same split-prediction stream
+    as the GTIL sweep from ONE tl2cgen-compiled model. Everything else (PDP, exact and
+    sampled EFPI) comes from the shared consumers on the base class. The build + C compile
+    are cached on first use, so this pays off only for large ``n`` (or repeated sweeps)."""
+
+    def __init__(self, model):
+        self._load(model)
+        self._predictor = SingleEnsemblePredictor(self.ensemble)
+
+    def predict_margin(self, X: np.ndarray) -> np.ndarray:
+        X = self.ensemble.prepare_input(X)
+        return gtil_predict(self.ensemble.full_model(), X)
+
+    def iter_split_predictions(
+        self, X: np.ndarray, progress_desc: Optional[str] = None
+    ) -> Iterator[SplitPrediction]:
+        return self._predictor.iter_split_predictions(X, progress_desc=progress_desc)

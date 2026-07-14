@@ -137,7 +137,7 @@ class TreeEnsemble:
 
     def full_model(self) -> treelite.Model:
         """The float64 treelite rebuild of the whole forest (cached). The single
-        prediction backend shared by ``FastFPI`` and ``NaiveReference``."""
+        prediction backend shared by the engines and ``NaiveReference``."""
         if self._full_model is None:
             self._full_model = SubtreeBuilder(self).full_model()
         return self._full_model
@@ -424,8 +424,10 @@ class SplitValuePredictor:
         sub-tree contains its full descendant subtree and thresholds are processed
         in global sorted order, nested f-splits are handled correctly.
 
-    ``fastefpi.future_work.single_ensemble.SingleEnsemblePredictor`` is an alternative
-    backend that computes the same stream from ONE compiled multi-target ensemble.
+    ``fastefpi.algorithms.single_ensemble.SingleEnsemblePredictor`` is an alternative
+    backend that computes the same stream from ONE compiled multi-target ensemble;
+    per-feature stacking of this stream into a dense matrix lives on
+    :meth:`fastefpi.algorithms.base.EFPIAlgorithm.matrix_per_feature`.
     """
 
     def __init__(self, ensemble: TreeEnsemble):
@@ -484,28 +486,3 @@ class SplitValuePredictor:
                 nan_pred = original_pred - seed_pred_at_X + seed_at_nan_value
                 yield SplitPrediction(f, len(threshold_groups) + 1, float("nan"), nan_pred.copy(), is_nan=True)
             data[:, f] = X[:, f]  # restore before moving to the next feature
-
-    def matrix_per_feature(
-        self, X: np.ndarray, progress_desc: Optional[str] = None
-    ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-        """Yields ``(feature, thresholds[s], predictions[n, s+2])``. Columns 0..s are
-        the finite intervals (``interval_index``); column s+1 is the NaN bin (always
-        last), present only when the model supports NaN. Aligns 1:1 with
-        :func:`bin_ids`."""
-        current_feature: Optional[int] = None
-        interval_preds: list[np.ndarray] = []
-        thresholds: list[float] = []
-        for split_pred in self.iter_split_predictions(X, progress_desc=progress_desc):
-            if current_feature is not None and split_pred.feature != current_feature:
-                yield current_feature, np.array(thresholds, dtype=np.float64), np.column_stack(
-                    interval_preds
-                )
-                interval_preds, thresholds = [], []
-            current_feature = split_pred.feature
-            interval_preds.append(split_pred.predictions)  # the NaN bin is the last yield
-            if split_pred.threshold is not None and not split_pred.is_nan:
-                thresholds.append(split_pred.threshold)
-        if current_feature is not None:
-            yield current_feature, np.array(thresholds, dtype=np.float64), np.column_stack(
-                interval_preds
-            )

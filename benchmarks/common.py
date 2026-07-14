@@ -23,7 +23,7 @@ from typing import Callable
 
 import numpy as np
 
-from fastefpi import FastFPI, MSE, LogLoss, NaiveReference
+from fastefpi import FastEFPI, MSE, LogLoss, NaiveReference
 from fastefpi.scoring import ScoringFunction
 
 
@@ -85,7 +85,7 @@ class BenchRow:
 
 
 def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1) -> tuple[float, dict]:
-    fpi = FastFPI(model)
+    fpi = FastEFPI(model, approach="fast")
     fpi.permutation_importance(X, y, metric=metric)   # warmup: builds/caches float64 model
     seconds = best_of(lambda: fpi.permutation_importance(X, y, metric=metric), repeats)
     return seconds, fpi.permutation_importance(X, y, metric=metric)
@@ -101,7 +101,7 @@ def time_sklearn_fpi_seconds(model, X, y, task: str, repeats: int = 1) -> float:
     ``n_repeats=1`` -- a baseline score plus a single permuted re-score per feature
     (``F + 1`` full-model predictions total). This is the vanilla sklearn feature
     importance a practitioner would run; we time exactly one repetition so it is
-    directly comparable to a single ``FastFPI.permutation_importance`` pass.
+    directly comparable to a single ``FastEFPI.permutation_importance`` pass.
 
     Best of ``repeats`` timings (default 1: measured once, since on the larger
     datasets this baseline is slow and we only need its order of magnitude)."""

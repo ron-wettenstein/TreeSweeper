@@ -16,7 +16,7 @@ import pytest
 from test_correctness import _ALL_MODEL_CASES, _make_fitted_model
 
 from fastefpi.model_io import load_model
-from fastefpi.tree_operations import SubtreeBuilder, gtil_predict
+from fastefpi.core.model_operations import SubtreeBuilder, gtil_predict
 
 
 def _probe_values(ens, X, feature):

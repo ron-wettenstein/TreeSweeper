@@ -9,7 +9,7 @@ Datasets span size regimes (see ``datasets.py``):
 The ``sk_fpi(s)`` column reports the wall-clock time for one vanilla scikit-learn
 ``permutation_importance`` with ``n_repeats=1`` (a baseline score plus one permuted
 re-score per feature) -- the everyday sklearn feature importance, timed for a single
-repetition so it lines up with one ``FastFPI`` pass. Measured for every dataset except
+repetition so it lines up with one ``FastEFPI`` pass. Measured for every dataset except
 HIGGS, whose 11M rows make even one pass impractical.
 
 Usage:

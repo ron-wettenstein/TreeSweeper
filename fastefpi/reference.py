@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from .model_io import load_model
-from .pdp_and_fpi import to_prediction
-from .scoring import ScoringFunction
-from .tree_operations import gtil_predict
+from fastefpi.core.model_operations import gtil_predict
+from fastefpi.core.result_types import to_prediction
+from fastefpi.model_io import load_model
+from fastefpi.scoring import ScoringFunction
 
 
 class NaiveReference:
-    """Brute-force oracle. Uses the *same* float64 full-model backend as FastFPI
+    """Brute-force oracle. Uses the *same* float64 full-model backend as the engines
     (so any disagreement is the algorithm, not the predictor), but every
     evaluation re-predicts on explicitly modified data with no shortcuts."""
 
@@ -74,8 +74,9 @@ class NaiveReference:
 
     def importance_sampled(self, X, y, metric: ScoringFunction, repetitions: int, rng) -> dict[int, float]:
         """Randomized FPI: shuffle the column and re-predict the full model.
-        Oracle for the sampled path. Matches ``FastFPI._efpi_sampled`` bit-for-bit
-        under a shared seed (same feature order, same ``rng.permutation`` draws)."""
+        Oracle for the sampled path. Matches ``fastefpi.core.efpi.efpi_sampled``
+        bit-for-bit under a shared seed (same feature order, same ``rng.permutation``
+        draws)."""
         X = self.ensemble.prepare_input(X)
         y = np.asarray(y)
         baseline_score = metric(y, self._predict(X))

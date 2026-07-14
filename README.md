@@ -14,22 +14,24 @@ Permutation importance normally requires re-predicting the whole model on many p
 ## Install
 
 ```bash
-pip install numpy xgboost treelite scikit-learn
+pip install -e .                     # core: numpy, treelite, scikit-learn, xgboost
+pip install -e ".[path-sweep]"       # + numba, for the compiled path-sweep engine
+pip install -e ".[single-ensemble]"  # + tl2cgen, for the compiled single-ensemble engine
+pip install -e ".[lightgbm]"         # + LightGBM model loading
+pip install -e ".[test]"             # everything needed to run the test suite
 ```
-
-Then use the package from this directory (no packaging metadata yet — import `fastefpi` with the repo root on `sys.path`).
 
 ## Quick start
 
 ```python
 import numpy as np, xgboost as xgb
-from fastefpi import FastFPI, MSE, R2
+from fastefpi import FastEFPI, MSE, R2
 
 X = np.random.default_rng(0).normal(size=(2000, 6))
 y = np.sin(X[:, 0]) + X[:, 1] ** 2 - X[:, 2]
 model = xgb.XGBRegressor(n_estimators=100, max_depth=5).fit(X, y)
 
-fpi = FastFPI(model)
+fpi = FastEFPI(model)                  # approach="auto" (see Engines below)
 
 # Exact expected permutation importance (row-separable metric -> closed form)
 importance = fpi.permutation_importance(X, y, metric=MSE())
@@ -38,7 +40,7 @@ importance = fpi.permutation_importance(X, y, metric=MSE())
 # R² is also exact (it is affine in a row-separable sum)
 importance_r2 = fpi.permutation_importance(X, y, metric=R2())
 
-# Partial dependence at every split point
+# Partial dependence at every split point (reuses the same engine)
 pdp = fpi.pdp(X)                       # -> {feature_index: PDPResult}
 res = pdp[0]
 res.thresholds                         # split points of feature 0
@@ -48,7 +50,28 @@ res.evaluate(np.array([0.0, 1.5, np.nan]))   # look up arbitrary values
 res.plot()                             # plot the PDP step function (needs matplotlib)
 ```
 
+There is also a one-shot functional API:
+
+```python
+from fastefpi import permutation_importance, partial_dependence
+importance = permutation_importance(model, X, y, metric=MSE())   # approach="auto"
+pdp = partial_dependence(model, X)
+```
+
 For binary classifiers, pass an `XGBClassifier`; predictions use the raw margin internally and the sigmoid link is applied at the metric/PDP boundary. Default metrics are `MSE` for regression and `LogLoss` for binary if none is given.
+
+## Engines
+
+`FastEFPI` is one API over three interchangeable engines, chosen by `approach`:
+
+| `approach` | Engine | Needs | Notes |
+|---|---|---|---|
+| `"fast"` | treelite GTIL sweep | — | always available, no compile step |
+| `"path_sweep"` | compiled per-row sweep | `numba` | ~10× faster on large problems; one-time ~8 s first-run compile (cached) |
+| `"single_ensemble"` | one tl2cgen-compiled multi-target ensemble | `tl2cgen` | folds the whole sweep into a single compiled predict |
+| `"auto"` (default) | picks for you | — | `"fast"` for small problems (where a compile step would dominate) or when numba is missing, else `"path_sweep"` |
+
+All engines share one float64 backend and one set of scoring consumers, so they agree with each other (and with the brute-force oracle) to machine precision; the sampled path is bit-for-bit identical across engines under a shared seed. The engine is resolved on the first call (so `"auto"` can see the row count) and cached, so a single `FastEFPI` computes both importance and PDP from one construction; `fpi.approach_used` reports which engine was chosen.
 
 ## Metrics
 
@@ -86,9 +109,16 @@ python -m pytest tests/test_correctness.py -q -k nan   # NaN tests only
 
 | Module | Responsibility |
 |---|---|
-| `model_io.py` | Parse XGBoost → treelite (via JSON) → internal `TreeEnsemble` |
-| `tree_operations.py` | `Tree`/`TreeEnsemble`, `SubtreeBuilder`, the `SplitValuePredictor` sweep, GTIL prediction |
-| `pdp_and_fpi.py` | `Link`, metrics, and the public `FastFPI` API |
+| `api.py` | The public `FastEFPI` explainer + functional wrappers; `approach` selection |
+| `model_io.py` | Parse XGBoost / LightGBM / sklearn → treelite (via JSON) → internal `TreeEnsemble` |
+| `scoring.py` | `ScoringFunction` and all metrics (`is_row_linear` / `greater_is_better`) |
+| `core/model_operations.py` | `Tree`/`TreeEnsemble`, `SubtreeBuilder`, the `SplitValuePredictor` sweep, GTIL prediction |
+| `core/result_types.py` | `PDPResult`, the margin→prediction link, and the binning helpers |
+| `core/efpi.py`, `core/pdp.py` | Engine-agnostic EFPI (exact + sampled) and PDP consumers |
+| `algorithms/base.py` | `EFPIAlgorithm` ABC: the split-prediction contract + shared consumers |
+| `algorithms/fast_efpi.py` | `fast` engine (GTIL sweep) |
+| `algorithms/path_sweep.py`, `algorithms/numba_forest.py` | `path_sweep` engine (compiled per-row sweep) |
+| `algorithms/single_ensemble.py` | `single_ensemble` engine (compiled multi-target ensemble) |
 | `reference.py` | `NaiveReference` (oracle) and `SklearnReference` (cross-check) |
 
 ## Scope

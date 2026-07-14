@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastefpi import FastFPI, R2
+from fastefpi import FastEFPI, R2
 from benchmarks import datasets
 from benchmarks.common import machine_spec, train_lgb
 
@@ -51,7 +51,7 @@ def main():
     X, y, task = datasets.load_california()
     model = train_lgb(X, y, task, n_estimators=args.trees, max_depth=args.depth, seed=args.seed)
 
-    fpi = FastFPI(model)
+    fpi = FastEFPI(model, approach="fast")
     metric = R2()
 
     # our exact expected FPI (closed form, no sampling)

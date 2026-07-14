@@ -1,5 +1,6 @@
-"""Correctness tests: FastFPI must match the brute-force NaiveReference exactly
-(to float tolerance) and agree with scikit-learn on the randomized path.
+"""Correctness tests: the FastEFPI (GTIL) engine must match the brute-force
+NaiveReference exactly (to float tolerance) and agree with scikit-learn on the
+randomized path.
 
 Coverage is organized along two orthogonal axes sharing the same test bodies:
   * metric coverage  -- every scoring function, on XGBoost models;
@@ -18,7 +19,7 @@ from fastefpi import (
     AUCROC,
     Accuracy,
     F1,
-    FastFPI,
+    FastEFPI,
     LogLoss,
     MAE,
     MSE,
@@ -135,13 +136,13 @@ def _assert_dict_close(a: dict, b: dict):
 
 
 def _check_efpi_exact(model, X, y, metric):
-    fast = FastFPI(model).permutation_importance(X, y, metric=metric)
+    fast = FastEFPI(model, approach="fast").permutation_importance(X, y, metric=metric)
     naive = NaiveReference(model).expected_importance_exact(X, y, metric)
     _assert_dict_close(fast, naive)
 
 
 def _check_efpi_sampled(model, X, y, metric, seed=12345, reps=8):
-    fast = FastFPI(model).permutation_importance(
+    fast = FastEFPI(model, approach="fast").permutation_importance(
         X, y, metric=metric, repetitions=reps, random_state=seed
     )
     naive = NaiveReference(model).importance_sampled(
@@ -156,7 +157,7 @@ def _check_efpi_sampled(model, X, y, metric, seed=12345, reps=8):
 @pytest.mark.parametrize("family,binary,nan", _ALL_MODEL_CASES)
 def test_pdp_matches_naive(family, binary, nan):
     model, X, _ = _make_fitted_model(family, binary, nan)
-    fpi = FastFPI(model)
+    fpi = FastEFPI(model, approach="fast")
     fast = fpi.pdp(X, centered=True)
     naive = NaiveReference(model).full_pdp(X, centered=True)
     assert set(fast) == set(naive)
@@ -209,7 +210,7 @@ def test_efpi_sampled_all_model_types(family, binary, nan):
 # --------------------------------------------------------------------------- #
 def test_sklearn_agreement_regression():
     model, X, y = _make_fitted_model(_xgboost_estimator, binary=False)
-    fast = FastFPI(model).permutation_importance(X, y, metric=R2())  # exact, no sampling
+    fast = FastEFPI(model, approach="fast").permutation_importance(X, y, metric=R2())  # exact, no sampling
     skl = SklearnReference.permutation_importance(
         model, X, y, scoring="r2", n_repeats=50, random_state=0
     )
@@ -239,7 +240,7 @@ def test_predict_matches_native(family, binary, nan):
     # averaging forests (RandomForest / ExtraTrees).
     model, X, _ = _make_fitted_model(family, binary, nan)
     native = model.predict_proba(X)[:, 1] if binary else model.predict(X)
-    np.testing.assert_allclose(FastFPI(model).predict(X), native, atol=ATOL, rtol=RTOL)
+    np.testing.assert_allclose(FastEFPI(model, approach="fast").predict(X), native, atol=ATOL, rtol=RTOL)
 
 
 @pytest.mark.parametrize("family,binary", [(_random_forest_estimator, False), (_extra_trees_estimator, True)], ids=["rf-reg", "et-bin"])
@@ -248,6 +249,6 @@ def test_forest_rejects_nan_input(family, binary):
     X_nan = X.copy()
     X_nan[0, 0] = np.nan
     with pytest.raises(ValueError, match="NaN"):
-        FastFPI(model).pdp(X_nan)
+        FastEFPI(model, approach="fast").pdp(X_nan)
     with pytest.raises(ValueError, match="NaN"):
-        FastFPI(model).permutation_importance(X_nan, y, metric=MSE())
+        FastEFPI(model, approach="fast").permutation_importance(X_nan, y, metric=MSE())

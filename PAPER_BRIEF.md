@@ -20,7 +20,7 @@ Repo: `c:\university\decision_trees\code_and_work\feature_permutation_importance
 
 ## 3. The core engine: the split-value prediction sweep
 
-Everything runs on one generator, `SplitValuePredictor.iter_split_predictions` in [tree_operations.py](fastefpi/tree_operations.py): per feature `f`, per constant interval of `f`, the **full-model raw margin per row** when `f` is set to that interval, for the entire dataset.
+The `"fast"` engine (one of three; see §9) runs on one generator, `SplitValuePredictor.iter_split_predictions` in [core/model_operations.py](fastefpi/core/model_operations.py): per feature `f`, per constant interval of `f`, the **full-model raw margin per row** when `f` is set to that interval, for the entire dataset. Every engine emits this same stream; the three tasks below are engine-agnostic consumers of it.
 
 **Sub-tree definition**: for a node `v`, its sub-tree is the root-to-`v` path with every off-path sibling replaced by a **zero-valued leaf**, plus `v`'s full descendant subtree. Predicting a sub-tree isolates exactly the contribution of rows that reach `v`.
 
@@ -38,9 +38,9 @@ Probe values are `nextafter`-based, never a fixed epsilon (a fixed epsilon vanis
 
 ## 4. The three consumers
 
-- **Exact EFPI** (`FastFPI._efpi_linear`): expected score = Σ over intervals of `metric(y, interval_predictions) × (rows in interval)/n`, where interval row counts come from binning the actual column at the thresholds (`searchsorted` side matched to the split operator; NaN counted in the NaN bin; empty intervals skipped since they contribute exactly 0). Importance = `signed_importance(expected − baseline)`: `permuted − original`, sign-flipped for greater-is-better metrics so positive always means "feature matters". Streaming — `O(n)` working memory per interval.
-- **Sampled EFPI** (`_efpi_sampled`): only this path materializes the dense per-feature matrix `(n, s+2)` (`matrix_per_feature`). Permuting a column is equivalent to permuting its precomputed **bin ids**, so each repetition is one fancy-indexed gather plus one metric evaluation — no model prediction at all after preprocessing.
-- **PDP** (`FastFPI.pdp`): per interval, `mean(link(predictions)) − center`, `center = mean(link(original))` (centering optional). Returns `PDPResult` per feature: `thresholds (s,)`, `values (s+1,)`, `nan_value` (None for models rejecting NaN), plus `evaluate(x)` (step-function lookup, NaN → nan_value) and `plot()`. Contrast with sklearn: full resolution at every split point vs a fixed grid, and the sigmoid link included for classifiers.
+- **Exact EFPI** (`core/efpi.py::efpi_exact`): expected score = Σ over intervals of `metric(y, interval_predictions) × (rows in interval)/n`, where interval row counts come from binning the actual column at the thresholds (`searchsorted` side matched to the split operator; NaN counted in the NaN bin; empty intervals skipped since they contribute exactly 0). Importance = `signed_importance(expected − baseline)`: `permuted − original`, sign-flipped for greater-is-better metrics so positive always means "feature matters". Streaming — `O(n)` working memory per interval. (The `path_sweep` engine overrides this with a fused numba kernel; same math.)
+- **Sampled EFPI** (`core/efpi.py::efpi_sampled`): only this path materializes the dense per-feature matrix `(n, s+2)` (`EFPIAlgorithm.matrix_per_feature`). Permuting a column is equivalent to permuting its precomputed **bin ids**, so each repetition is one fancy-indexed gather plus one metric evaluation — no model prediction at all after preprocessing. Shared across engines, so it stays bit-for-bit under a shared seed.
+- **PDP** (`core/pdp.py::pdp`, exposed as `FastEFPI.pdp`): per interval, `mean(link(predictions)) − center`, `center = mean(link(original))` (centering optional). Returns `PDPResult` per feature: `thresholds (s,)`, `values (s+1,)`, `nan_value` (None for models rejecting NaN), plus `evaluate(x)` (step-function lookup, NaN → nan_value) and `plot()`. Contrast with sklearn: full resolution at every split point vs a fixed grid, and the sigmoid link included for classifiers.
 
 Default metrics if the user passes none: MSE (regression), LogLoss (binary).
 
@@ -63,9 +63,9 @@ The counterintuitive split — **Recall exact but Precision/F1 not** — was val
 Two distinct precision concerns, resolved differently:
 
 1. **Accumulation must be float64.** treelite's native `from_xgboost` conversion is float32; float32 *summation* drifts through the additive decomposition (`original − seed + probe ± many telescoping terms`). So `load_model` forces `threshold_type = leaf_output_type = float64` and the full model is **rebuilt** through the same `ModelBuilder` path as the sub-trees (`TreeEnsemble.full_model()`, cached). Result: fast == brute-force to ~1e-14.
-2. **Routing must match the deployed model's native precision.** XGBoost casts inputs to **float32 before comparing** against thresholds. Comparing raw float64 rows against float32-derived thresholds flipped ~25% of California-Housing rows to *different leaves* than the deployed model — ~2% mean prediction error, ~2e-4 EFPI error. This is a genuine routing divergence, **not** rounding noise. Fix: `TreeEnsemble.prepare_input` rounds input rows to the *source* split precision (float32 round-trip for XGBoost; pass-through for LightGBM/sklearn, which are natively float64) at every entry point. With it, `FastFPI.predict` reproduces native XGBoost/LightGBM/sklearn predictions to ~1e-6 (pinned by `test_predict_matches_native`).
+2. **Routing must match the deployed model's native precision.** XGBoost casts inputs to **float32 before comparing** against thresholds. Comparing raw float64 rows against float32-derived thresholds flipped ~25% of California-Housing rows to *different leaves* than the deployed model — ~2% mean prediction error, ~2e-4 EFPI error. This is a genuine routing divergence, **not** rounding noise. Fix: `TreeEnsemble.prepare_input` rounds input rows to the *source* split precision (float32 round-trip for XGBoost; pass-through for LightGBM/sklearn, which are natively float64) at every entry point. With it, `FastEFPI.predict` reproduces native XGBoost/LightGBM/sklearn predictions to ~1e-6 (pinned by `test_predict_matches_native`).
 
-Both `FastFPI` and the brute-force oracle share this same rounded-input float64 backend, so their ~1e-14 agreement isolates the *algorithm*, not the predictor. This debugging episode is also why the convergence figure uses LightGBM (§11).
+Both the engines and the brute-force oracle share this same rounded-input float64 backend, so their ~1e-14 agreement isolates the *algorithm*, not the predictor. This debugging episode is also why the convergence figure uses LightGBM (§11).
 
 Additionally, **predictions are always raw margins** inside the sweep (`pred_margin=True`; sub-models carry `base_scores=[0.0]`, the full model keeps the real base score); the sigmoid is applied only at the metric/PDP boundary — the additive decomposition is only valid pre-link.
 
@@ -84,17 +84,21 @@ v1 scope: **numerical features only; regression and binary classification.** Cat
 
 ## 9. Implementation architecture
 
-Package layout (all under [fastefpi/](fastefpi/)):
+One public API, `FastEFPI(model, approach=...)` in [api.py](fastefpi/api.py) (plus functional `permutation_importance` / `partial_dependence`), dispatches to three interchangeable engines: `"fast"` (GTIL sweep), `"path_sweep"` (compiled per-row numba sweep with fused kernels), `"single_ensemble"` (one tl2cgen-compiled multi-target ensemble). `"auto"` picks `"fast"` for small problems (`n<2000` and `T<300`) or when numba is missing, else `"path_sweep"`; resolved lazily on the first call and cached. Package layout (all under [fastefpi/](fastefpi/)):
 
 | Module | Role |
 |---|---|
+| [api.py](fastefpi/api.py) | `FastEFPI` explainer + functional wrappers; `approach` selection and lazy engine construction. |
 | [model_io.py](fastefpi/model_io.py) | any supported model → treelite → JSON dump → internal `TreeEnsemble` (flat numpy node arrays). `load_model` is the single entry; detects operator, standardizes forests, rejects categorical/multiclass. |
-| [tree_operations.py](fastefpi/tree_operations.py) | `Tree`/`TreeEnsemble`, `SubtreeBuilder` (treelite `ModelBuilder` assembly), `gtil_predict`, and `SplitValuePredictor` — the algorithm. |
+| [core/model_operations.py](fastefpi/core/model_operations.py) | `Tree`/`TreeEnsemble`, `SubtreeBuilder` (treelite `ModelBuilder` assembly), `gtil_predict`, and `SplitValuePredictor` — the algorithm. |
+| [core/result_types.py](fastefpi/core/result_types.py) | link application (`to_prediction`), `PDPResult`, bin utilities. |
+| [core/efpi.py](fastefpi/core/efpi.py), [core/pdp.py](fastefpi/core/pdp.py) | the engine-agnostic EFPI (exact + sampled) and PDP consumers. |
+| [algorithms/base.py](fastefpi/algorithms/base.py) | `EFPIAlgorithm` ABC: the split-prediction contract + shared consumers. |
+| [algorithms/fast_efpi.py](fastefpi/algorithms/fast_efpi.py), [algorithms/path_sweep.py](fastefpi/algorithms/path_sweep.py) (+ [numba_forest.py](fastefpi/algorithms/numba_forest.py)), [algorithms/single_ensemble.py](fastefpi/algorithms/single_ensemble.py) | the three engines. |
 | [scoring.py](fastefpi/scoring.py) | `ScoringFunction` ABC + all nine metrics with `is_row_linear`/`greater_is_better`. |
-| [pdp_and_fpi.py](fastefpi/pdp_and_fpi.py) | link application, `PDPResult`, bin utilities, and the public `FastFPI` (`.pdp`, `.permutation_importance`, `.predict`). |
 | [reference.py](fastefpi/reference.py) | `NaiveReference` (brute-force oracle) and `SklearnReference` (sklearn cross-check). |
 
-treelite specifics: no Python node-walk API, so structure is read via `dump_as_json()`; prediction is GTIL (`treelite.gtil.predict` — an **interpreter**, no compilation). **The performance bottleneck is one `ModelBuilder.commit` per distinct threshold.** Packaging: `pyproject.toml`, name `fastefpi`, deps numpy / treelite 4.x / scikit-learn / xgboost, extras for LightGBM and the test suite. Install `pip install -e .[test]`; run `python -m pytest -q` from repo root (~50 s).
+treelite specifics: no Python node-walk API, so structure is read via `dump_as_json()`; prediction is GTIL (`treelite.gtil.predict` — an **interpreter**, no compilation). **The `"fast"` engine's bottleneck is one `ModelBuilder.commit` per distinct threshold** — which is exactly what the compiled `path_sweep` / `single_ensemble` engines avoid. Packaging: `pyproject.toml`, name `fastefpi`, deps numpy / treelite 4.x / scikit-learn / xgboost, extras `lightgbm`, `path-sweep` (numba), `single-ensemble` (tl2cgen), `test`. Install `pip install -e .[test]`; run `python -m pytest -q` from repo root (~100 s).
 
 ## 10. Validation methodology
 
@@ -133,4 +137,4 @@ Test matrix ([test_correctness.py](tests/test_correctness.py)): 12 model cases (
 - **Terminology**: the code says `is_row_linear`, the README says "row-separable" — same concept (affine in a sum of per-row terms with label-dependent coefficients).
 - **Naming**: the package is `fastefpi` in `pyproject.toml`; an uncommitted README edit retitles the project "fastEfpi". The package was recently renamed from `fastfpi` to `fastefpi` (older notes referencing `fastfpi/` paths mean this same code).
 - **Caveats the repo's own docs commit to**: the speedup ratio varies with hardware and tree shape ("~100×, roughly two orders of magnitude"); the large-`n` brute-force baseline is a cost-counting **lower bound** (speedups conservative); the advantage **narrows with depth**; the sampled path has the `O(nTK)` worst-case memory footprint.
-- **Repo state (2026-07-04)**: branch `main`, in sync with origin. Uncommitted changes are documentation-only (cosmetic). One stale line: the README's install section still says "no packaging metadata yet" although `pyproject.toml` exists and `pip install -e .[test]` is the documented flow.
+- **Repo state (2026-07-14)**: branch `main`. The package was refactored to a single public `FastEFPI(model, approach=...)` explainer over three interchangeable engines (`fast` / `path_sweep` / `single_ensemble`); the old `FastFPI` class and the `fastefpi/future_work/` package are gone, the sweep now lives in `core/`, and the engines in `algorithms/` (see §9). README install/quick-start updated to the new API. Older notes referencing `FastFPI`, `tree_operations.py`, or `pdp_and_fpi.py` mean this same code pre-refactor.

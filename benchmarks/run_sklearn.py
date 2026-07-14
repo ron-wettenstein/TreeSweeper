@@ -29,7 +29,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastefpi import F1, FastFPI
+from fastefpi import F1, FastEFPI
 from fastefpi.reference import SklearnReference
 from benchmarks import datasets
 from benchmarks.common import best_of, machine_spec, train_xgb
@@ -39,7 +39,7 @@ RESULTS.mkdir(exist_ok=True)
 
 
 def bench_pdp(model, X, grid_resolution, repeats):
-    fpi = FastFPI(model)
+    fpi = FastEFPI(model, approach="fast")
     fpi.pdp(X)  # warmup
     fast_seconds = best_of(lambda: fpi.pdp(X), repeats)
     fast = fpi.pdp(X)
@@ -62,7 +62,7 @@ def bench_pdp(model, X, grid_resolution, repeats):
 
 
 def bench_sampled_f1(model, X, y, repeats, seed):
-    fpi = FastFPI(model)
+    fpi = FastEFPI(model, approach="fast")
     fpi.permutation_importance(X, y, metric=F1(), repetitions=repeats, random_state=seed)  # warmup
     fast_seconds = best_of(
         lambda: fpi.permutation_importance(X, y, metric=F1(), repetitions=repeats, random_state=seed), 3
