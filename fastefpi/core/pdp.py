@@ -25,9 +25,11 @@ def pdp(algo, X: np.ndarray, features=None, centered: bool = True) -> dict[int, 
     # feature -> (thresholds, per-interval PDP values)
     pdp_by_feature: dict[int, tuple[list[float], list[float]]] = {}
     nan_values: dict[int, float] = {}  # absent when the model rejects NaN
-    for split_pred in algo.iter_split_predictions(X, progress_desc="PDP"):
-        if wanted_features is not None and split_pred.feature not in wanted_features:
-            continue
+    # the subset goes into the stream itself so engines skip the sweep work for
+    # unselected features (filtering the yields here would still pay the full sweep)
+    for split_pred in algo.iter_split_predictions(
+        X, features=wanted_features, progress_desc="PDP"
+    ):
         pdp_value = float(to_prediction(split_pred.predictions, algo.is_classifier).mean()) - center
         if split_pred.is_nan:
             nan_values[split_pred.feature] = pdp_value

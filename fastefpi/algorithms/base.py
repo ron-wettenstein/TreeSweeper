@@ -23,7 +23,7 @@ from fastefpi.core import pdp as _pdp_consumers
 from fastefpi.core.model_operations import SplitPrediction, TreeEnsemble
 from fastefpi.core.result_types import to_prediction
 from fastefpi.model_io import load_model
-from fastefpi.scoring import LogLoss, MSE, ScoringFunction
+from fastefpi.scoring import LogLoss, MSE, ScoringFunction, prepare_labels
 
 
 class EFPIAlgorithm(ABC):
@@ -56,11 +56,18 @@ class EFPIAlgorithm(ABC):
     # -- the split-prediction stream (the engine's one required producer) ----- #
     @abstractmethod
     def iter_split_predictions(
-        self, X: np.ndarray, progress_desc: Optional[str] = None
+        self,
+        X: np.ndarray,
+        features: Optional[set] = None,
+        progress_desc: Optional[str] = None,
     ) -> Iterator[SplitPrediction]:
         """Yield, per feature and per constant interval (finite intervals in order,
         then the NaN bin when supported), the full-model raw margin with that feature
-        pinned to the interval. Features are yielded in ascending order."""
+        pinned to the interval. Features are yielded in ascending order. ``features``
+        restricts the stream to that subset -- engines must skip the sweep work for
+        unselected features, not just filter the yields (``None`` = all features with
+        splits). Every interval ``0..s`` (+ NaN bin) must be yielded, empty or not:
+        consumers align thresholds with values positionally."""
 
     def matrix_per_feature(
         self, X: np.ndarray, progress_desc: Optional[str] = None
@@ -104,7 +111,7 @@ class EFPIAlgorithm(ABC):
         if metric is None:
             metric = LogLoss() if self.is_classifier else MSE()
         X = self.ensemble.prepare_input(X)
-        y = np.asarray(y)
+        y = prepare_labels(y, X.shape[0])
 
         if metric.is_row_linear:
             return self._efpi_exact(X, y, metric)

@@ -13,7 +13,7 @@ import numpy as np
 from fastefpi.core.model_operations import gtil_predict
 from fastefpi.core.result_types import to_prediction
 from fastefpi.model_io import load_model
-from fastefpi.scoring import ScoringFunction
+from fastefpi.scoring import ScoringFunction, prepare_labels
 
 
 class NaiveReference:
@@ -57,7 +57,7 @@ class NaiveReference:
         column with *every* value present in it. The oracle for the row-separable
         (closed-form) EFPI path. ``O(n)`` full predicts per feature."""
         X = self.ensemble.prepare_input(X)
-        y = np.asarray(y)
+        y = prepare_labels(y, X.shape[0])
         baseline_score = metric(y, self._predict(X))
         n_rows = X.shape[0]
         X_modified = X.copy()  # shared probe buffer; column restored after each feature
@@ -78,7 +78,7 @@ class NaiveReference:
         bit-for-bit under a shared seed (same feature order, same ``rng.permutation``
         draws)."""
         X = self.ensemble.prepare_input(X)
-        y = np.asarray(y)
+        y = prepare_labels(y, X.shape[0])
         baseline_score = metric(y, self._predict(X))
         n_rows = X.shape[0]
         X_modified = X.copy()  # shared probe buffer; column restored after each feature

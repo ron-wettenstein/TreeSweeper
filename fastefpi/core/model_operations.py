@@ -443,7 +443,10 @@ class SplitValuePredictor:
         return float(th)
 
     def iter_split_predictions(
-        self, X: np.ndarray, progress_desc: Optional[str] = None
+        self,
+        X: np.ndarray,
+        features: Optional[set] = None,
+        progress_desc: Optional[str] = None,
     ) -> Iterator[SplitPrediction]:
         X = self.ens.prepare_input(X)
         if not self.ens.supports_nan and np.isnan(X).any():
@@ -453,8 +456,10 @@ class SplitValuePredictor:
             )
         original_pred = gtil_predict(self.full, X)
         data = X.copy()  # shared probe buffer; only column f is mutated, restored per feature
-        features = _maybe_progress(self.ens.features_with_splits(), X.shape[0], progress_desc)
-        for f in features:
+        selected_features = [
+            f for f in self.ens.features_with_splits() if features is None or f in features
+        ]
+        for f in _maybe_progress(selected_features, X.shape[0], progress_desc):
             threshold_groups = self.builder.threshold_groups(f)
             seed_model = self.builder.seed_model(f)
             seed_pred_at_X = gtil_predict(seed_model, X)

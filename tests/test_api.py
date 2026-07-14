@@ -59,9 +59,9 @@ def test_engine_reused_across_tasks():
     model, X, y = _model()
     exp = FastEFPI(model, approach="fast")
     exp.permutation_importance(X, y, metric=MSE())
-    algorithm = exp._algorithm
+    algorithm = exp._algorithms["fast"]
     exp.pdp(X)
-    assert exp._algorithm is algorithm  # one construction serves importance + PDP
+    assert exp._algorithms["fast"] is algorithm  # one construction serves importance + PDP
 
 
 def test_auto_prints_numba_hint_when_missing(monkeypatch, capsys):
@@ -80,3 +80,65 @@ def test_auto_large_uses_path_sweep():
     exp = FastEFPI(model, approach="auto")
     exp.permutation_importance(X, y, metric=MSE())
     assert exp.approach_used == "path_sweep"
+
+
+@pytest.mark.skipif(not _HAS_NUMBA, reason="path_sweep needs numba")
+def test_auto_reselects_engine_per_call_data_size():
+    # "auto" decides per call from that call's row count; the model is parsed once and
+    # each engine is constructed at most once, shared across the switches.
+    model, X, y = _model()
+    exp = FastEFPI(model, approach="auto")
+    exp.permutation_importance(X, y, metric=MSE())
+    assert exp.approach_used == "fast"
+
+    X_large = np.repeat(X, api.AUTO_SMALL_ROWS // len(X) + 1, axis=0)  # past the threshold
+    exp.predict(X_large)
+    assert exp.approach_used == "path_sweep"
+    exp.predict(X)  # back below the threshold: the cached fast engine is reused
+    assert exp.approach_used == "fast"
+
+    assert set(exp._algorithms) == {"fast", "path_sweep"}
+    fast_engine, sweep_engine = exp._algorithms["fast"], exp._algorithms["path_sweep"]
+    assert fast_engine.ensemble is sweep_engine.ensemble  # one shared model parse
+
+
+# --------------------------------------------------------------------------- #
+# Input validation: y shape
+# --------------------------------------------------------------------------- #
+def test_column_vector_y_matches_flat_y():
+    # (n, 1) labels used to broadcast against (n,) predictions to an (n, n) matrix
+    # inside every metric -- silently wrong importances. Now flattened up front.
+    model, X, y = _model()
+    flat = FastEFPI(model, approach="fast").permutation_importance(X, y, metric=MSE())
+    column = FastEFPI(model, approach="fast").permutation_importance(
+        X, y.reshape(-1, 1), metric=MSE()
+    )
+    assert flat == column
+
+
+def test_y_length_mismatch_raises():
+    model, X, y = _model()
+    with pytest.raises(ValueError, match="rows"):
+        FastEFPI(model, approach="fast").permutation_importance(X, y[:-10], metric=MSE())
+
+
+def test_y_wide_2d_raises():
+    model, X, y = _model()
+    with pytest.raises(ValueError, match="1-D"):
+        FastEFPI(model, approach="fast").permutation_importance(
+            X, np.column_stack([y, y]), metric=MSE()
+        )
+
+
+# --------------------------------------------------------------------------- #
+# PDP features= subset actually skips the sweep on the fast engine
+# --------------------------------------------------------------------------- #
+def test_pdp_features_subset_fast_engine():
+    model, X, _ = _model()
+    exp = FastEFPI(model, approach="fast")
+    full = exp.pdp(X)
+    subset = exp.pdp(X, features=[0, 2])
+    assert set(subset) == {0, 2}
+    for feature in subset:
+        np.testing.assert_array_equal(subset[feature].values, full[feature].values)
+        np.testing.assert_array_equal(subset[feature].thresholds, full[feature].thresholds)

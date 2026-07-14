@@ -33,6 +33,26 @@ class ScoringFunction(ABC):
         return -delta if self.greater_is_better else delta
 
 
+def prepare_labels(y, n_rows: int) -> np.ndarray:
+    """Validate ``y`` and return it as a flat ``(n,)`` array.
+
+    A single-column ``(n, 1)`` label array (``df[["target"]].values``, ``y.reshape(-1, 1)``)
+    is flattened; any other 2-D shape or a row-count mismatch raises. Without this, an
+    ``(n, 1)`` ``y`` silently broadcasts against the ``(n,)`` predictions to an ``(n, n)``
+    matrix inside every scoring function, and ``np.mean`` reduces it to a plausible-looking
+    but wrong score -- no error is ever raised."""
+    y = np.asarray(y)
+    if y.ndim == 2 and y.shape[1] == 1:
+        y = y.ravel()
+    if y.ndim != 1:
+        raise ValueError(
+            f"y must be 1-D of length n (or a single (n, 1) column); got shape {y.shape}."
+        )
+    if y.shape[0] != n_rows:
+        raise ValueError(f"y has {y.shape[0]} rows but X has {n_rows}.")
+    return y
+
+
 # --------------------------------------------------------------------------- #
 # Regression
 # --------------------------------------------------------------------------- #

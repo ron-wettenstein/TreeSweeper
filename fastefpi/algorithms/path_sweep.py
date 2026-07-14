@@ -212,12 +212,15 @@ class PathSweepAlgorithm(EFPIAlgorithm):
         yield from self._engine.feature_matrices(X)
 
     def iter_split_predictions(
-        self, X: np.ndarray, progress_desc: Optional[str] = None
+        self,
+        X: np.ndarray,
+        features: Optional[set] = None,
+        progress_desc: Optional[str] = None,
     ) -> Iterator[SplitPrediction]:
-        """Per-interval stream, drained from the native dense matrices. Only the shared
-        generic consumers use this (custom metrics); the built-in metrics take the fused
-        paths below."""
-        for feature, thresholds, margins in self.matrix_per_feature(X, progress_desc):
+        """Per-interval stream, drained from the native dense matrices (the sweep kernel
+        is skipped for features outside ``features``). Only the shared generic consumers
+        use this (custom metrics); the built-in metrics take the fused paths below."""
+        for feature, thresholds, margins in self._engine.feature_matrices(X, features):
             s = thresholds.shape[0]
             yield SplitPrediction(feature, 0, None, margins[:, 0].copy())
             for k in range(1, s + 1):

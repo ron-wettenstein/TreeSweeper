@@ -13,9 +13,11 @@ compiled engines are installed:
   * ``"auto"``            -- ``"fast"`` for small problems (where the compile step would
                             dominate) or when numba is missing; otherwise ``"path_sweep"``.
 
-The engine is resolved lazily on the first call, because ``"auto"`` needs the row count
-``n`` (only known once ``X`` arrives). It is then cached and reused across calls, so a
-single :class:`FastEFPI` computes both importance and PDP from one construction.
+The engine is resolved per call, because ``"auto"`` needs the row count ``n`` (only
+known once ``X`` arrives) -- so the same instance can answer a small call with ``"fast"``
+and a large one with ``"path_sweep"``. This costs nothing extra: the model is parsed
+exactly once (all engines share the one :class:`TreeEnsemble` and its cached float64
+rebuild) and each engine is constructed at most once per instance.
 """
 from __future__ import annotations
 
@@ -136,9 +138,11 @@ class FastEFPI:
 
     Notes
     -----
-    The engine is resolved on the first ``permutation_importance`` / ``pdp`` / ``predict``
-    call (``"auto"`` needs the row count) and cached afterwards, so one instance serves
-    both tasks from a single model parse. ``approach_used`` reports the resolved engine.
+    The engine is resolved per ``permutation_importance`` / ``pdp`` / ``predict`` call
+    (``"auto"`` selects from that call's row count), while the model itself is parsed
+    exactly once and each selected engine is constructed at most once per instance --
+    so one instance serves both tasks, and small and large calls, from a single model
+    parse. ``approach_used`` reports the engine used by the most recent call.
     """
 
     def __init__(self, model, approach: str = "auto"):
@@ -149,16 +153,19 @@ class FastEFPI:
         self._model = model
         self.approach = approach
         self._ensemble = None
-        self._algorithm = None
+        # resolved engine name -> constructed algorithm; every engine shares the one
+        # parsed ensemble (and its cached float64 rebuild), so switching is cheap
+        self._algorithms: dict = {}
         self.approach_used: Optional[str] = None
 
     def _resolve(self, n_rows: int):
-        if self._algorithm is None:
-            if self._ensemble is None:
-                self._ensemble = load_model(self._model)
-            self.approach_used = _select_approach(self.approach, self._ensemble, n_rows)
-            self._algorithm = _construct(self.approach_used, self._ensemble)
-        return self._algorithm
+        if self._ensemble is None:
+            self._ensemble = load_model(self._model)  # the model is parsed exactly once
+        engine_name = _select_approach(self.approach, self._ensemble, n_rows)
+        if engine_name not in self._algorithms:
+            self._algorithms[engine_name] = _construct(engine_name, self._ensemble)
+        self.approach_used = engine_name
+        return self._algorithms[engine_name]
 
     @property
     def ensemble(self):

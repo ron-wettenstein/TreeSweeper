@@ -372,12 +372,17 @@ class NumbaEngineBase:
         return s + 2 if self.ens.supports_nan else s + 1
 
     # -- generic contract: dense per-feature matrices ------------------------- #
-    def feature_matrices(self, X: np.ndarray) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+    def feature_matrices(
+        self, X: np.ndarray, features: Optional[set] = None
+    ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
         """Yields ``(feature, thresholds[s], margins[n, s+2])`` per feature;
-        the NaN column is last and absent for models that reject NaN."""
+        the NaN column is last and absent for models that reject NaN. ``features``
+        skips the sweep kernel for unselected features (``None`` = all)."""
         context = self._prepare_sweep(X)
         n = context[0].shape[0]
         for f in self.data.features:
+            if features is not None and f not in features:
+                continue
             thresholds = self.data.thresholds[f]
             margins = np.zeros((n, self._n_cols(thresholds.shape[0])))
             self._run_kernel(

@@ -27,6 +27,9 @@ class FastEFPIAlgorithm(EFPIAlgorithm):
         return gtil_predict(self.ensemble.full_model(), X)
 
     def iter_split_predictions(
-        self, X: np.ndarray, progress_desc: Optional[str] = None
+        self,
+        X: np.ndarray,
+        features: Optional[set] = None,
+        progress_desc: Optional[str] = None,
     ) -> Iterator[SplitPrediction]:
-        return self._svp.iter_split_predictions(X, progress_desc=progress_desc)
+        return self._svp.iter_split_predictions(X, features=features, progress_desc=progress_desc)

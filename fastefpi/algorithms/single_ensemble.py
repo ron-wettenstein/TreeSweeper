@@ -329,6 +329,7 @@ class SingleEnsemblePredictor:
     def iter_split_predictions(
         self,
         X: np.ndarray,
+        features: Optional[set] = None,
         progress_desc: Optional[str] = None,
     ) -> Iterator[SplitPrediction]:
         """Same stream as ``SplitValuePredictor.iter_split_predictions``, computed from
@@ -337,8 +338,10 @@ class SingleEnsemblePredictor:
         The rows run unchanged through every tree; feature values are baked into the
         trees structurally (assign / negate), so one predict yields all targets. The
         ``(n, num_target)`` prediction is held once and reconstructed per feature (each
-        feature streams an ``(n, s+2)`` matrix). Intended for large ``n`` (the
-        build/compile cost is fixed, so it only pays off past ~1e4 rows)."""
+        feature streams an ``(n, s+2)`` matrix). A ``features`` subset skips the
+        reconstruction of unselected features (the single predict computes all targets
+        regardless). Intended for large ``n`` (the build/compile cost is fixed, so it
+        only pays off past ~1e4 rows)."""
         X = self.ens.prepare_input(X)
         if not self.ens.supports_nan and np.isnan(X).any():
             raise ValueError(
@@ -351,7 +354,10 @@ class SingleEnsemblePredictor:
         out = predictor.predict(tl2cgen.DMatrix(np.ascontiguousarray(X)))
         P = np.asarray(out).reshape(X.shape[0], targets.num_target)
 
-        for f in _maybe_progress(targets.features, X.shape[0], progress_desc):
+        selected_features = [
+            f for f in targets.features if features is None or f in features
+        ]
+        for f in _maybe_progress(selected_features, X.shape[0], progress_desc):
             M = self._reconstruct_feature_matrix(P, targets, f)
             feature_thresholds = targets.thresholds[f]
             s = feature_thresholds.shape[0]
@@ -382,6 +388,11 @@ class SingleEnsembleAlgorithm(EFPIAlgorithm):
         return gtil_predict(self.ensemble.full_model(), X)
 
     def iter_split_predictions(
-        self, X: np.ndarray, progress_desc: Optional[str] = None
+        self,
+        X: np.ndarray,
+        features: Optional[set] = None,
+        progress_desc: Optional[str] = None,
     ) -> Iterator[SplitPrediction]:
-        return self._predictor.iter_split_predictions(X, progress_desc=progress_desc)
+        return self._predictor.iter_split_predictions(
+            X, features=features, progress_desc=progress_desc
+        )
