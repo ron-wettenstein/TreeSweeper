@@ -17,7 +17,7 @@ python -m pytest tests/test_correctness.py -q      # the core correctness file (
 python -m pytest -q -k efpi_exact                  # single test by name
 ```
 
-Packaging lives in `pyproject.toml` (setuptools backend, `name = "fastefpi"`). Core deps: `numpy`, `treelite` (4.x), `scikit-learn`, `xgboost`. Extras: `lightgbm` (LightGBM loading), `future-work` (`tl2cgen`), `test` (`pytest` + `lightgbm`). The `[tool.pytest.ini_options]` table sets `pythonpath = [".", "tests"]` and `testpaths = ["tests"]`, so test files import `fastefpi` and the shared `test_correctness` fixtures with no per-file `sys.path` setup and no `__main__` runners — always invoke via `python -m pytest` from the repo root.
+Packaging lives in `pyproject.toml` (setuptools backend, `name = "fastefpi"`). Core deps: `numpy`, `treelite` (4.x), `scikit-learn`, `xgboost`. Extras: `lightgbm` (LightGBM loading), `future-work` (`tl2cgen` + `numba`, for the experimental compiled engines under `fastefpi/future_work/`), `test` (`pytest` + `lightgbm` + `numba`). The `[tool.pytest.ini_options]` table sets `pythonpath = [".", "tests"]` and `testpaths = ["tests"]`, so test files import `fastefpi` and the shared `test_correctness` fixtures with no per-file `sys.path` setup and no `__main__` runners — always invoke via `python -m pytest` from the repo root.
 
 ## Core algorithm (the part that needs multiple files to understand)
 

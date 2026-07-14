@@ -20,8 +20,8 @@ dependencies = [
 
 [project.optional-dependencies]
 lightgbm = ["lightgbm"]                 # LightGBM model loading
-future-work = ["tl2cgen"]               # experimental single-ensemble backend
-test = ["pytest", "lightgbm"]           # full test suite (exercises every model family)
+future-work = ["tl2cgen", "numba"]      # experimental backends (single-ensemble; compiled sweeps)
+test = ["pytest", "lightgbm", "numba"]  # full test suite (exercises every model family)
 
 [tool.setuptools.packages.find]
 include = ["fastefpi*"]                  # ships fastefpi and fastefpi.future_work; excludes tests/ and benchmarks/

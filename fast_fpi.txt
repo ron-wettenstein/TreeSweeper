@@ -144,24 +144,26 @@ Classifiers: All predictions return the raw prediction value - the sum values of
 Feature Permutation Importance Given non row-linear functions (e.g. R^2, Accuracy):
 Eval is a non linear function (also not row-linear) it gets two series (truth and prediction) and returns values. In classifiers it includes the sigmoid
 EFPI_non_linear_eval(model, data, eval, repetitions):
-      8. original_pred = model.predict(data)
-      9. orig_eval = eval(truth, original_pred)
-      10. FPI = {}
-      11. For f, v, preds in split_v_preds(model, data):
+   1. original_pred = model.predict(data)
+   2. orig_eval = eval(truth, original_pred)
+   3. FPI = {}
+   4. For f, v, preds in split_v_preds(model, data):
       1. When f is a new feature:
-      1. Prepare for the new f:
-      1. Build a dataframe splits_preds with row per each data row and column per each feature split value
-      2. Process the old f:
-      1. FPI_f = 0
-      2. For i in range(repetitions):
-      1. shuffle_values = data[old_f].shuffle()
-      2. split_indexes = shuffle_values.bins(old_f split values)
-      3. Use numpy indexing on the dataframe “with row per each data row and column per each feature split value” to fetch the prediction values of this shuffle. The idea is simple - the prediction doesn't change between any two adjusted split values.
-      4. On the predictions form the previous step apply the eval func and save the result to variable a
-      5. FPI_f = (a - orig_eval)/repetitions
-      3. FPI[old_f] = FPI_f
-      2. split_preds[v] = preds
-      12. return FPI
+         1. If this is not the first feature, process the previous feature (see "Process f" below).
+         2. Prepare for the new f: build a dataframe splits_preds with a row per each data row and a column per each feature split value.
+      2. splits_preds[v] = preds
+   5. Process the last feature (see "Process f" below).
+   6. return FPI
+
+Process f (uses the splits_preds built for f):
+   1. FPI_f = 0
+   2. For i in range(repetitions):
+      1. shuffle_values = data[f].shuffle()
+      2. split_indexes = shuffle_values.bins(f split values)
+      3. Use numpy indexing on splits_preds to fetch the prediction values of this shuffle. The idea is simple - the prediction doesn't change between any two adjacent split values.
+      4. On the predictions from the previous step apply the eval func and save the result to variable a
+      5. FPI_f += (a - orig_eval)/repetitions
+   3. FPI[f] = FPI_f
 
 
 ________________

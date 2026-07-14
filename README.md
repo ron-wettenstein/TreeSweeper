@@ -1,4 +1,4 @@
-# fastefpi
+# fastEfpi
 
 Fast **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** for tree ensembles — XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees.
 
