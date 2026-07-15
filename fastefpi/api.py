@@ -1,15 +1,14 @@
-"""Public API: one explainer, three interchangeable engines.
+"""Public API: one explainer, two interchangeable engines.
 
 :class:`FastEFPI` is the single entry point for expected feature permutation importance
 and partial dependence. The ``approach`` selects the engine; ``"auto"`` (the default)
 picks a sensible one from the model size, the data size, and whether the optional
-compiled engines are installed:
+compiled engine is installed:
 
   * ``"fast"``            -- treelite GTIL sweep. Always available, no compile step.
   * ``"path_sweep"``      -- compiled per-row sweep (numba). ~10x faster on large
                             problems, at a one-time ~8s first-run compile (cached on disk
                             afterwards).
-  * ``"single_ensemble"`` -- one tl2cgen-compiled multi-target ensemble.
   * ``"auto"``            -- ``"fast"`` for small problems (where the compile step would
                             dominate) or when numba is missing; otherwise ``"path_sweep"``.
 
@@ -34,7 +33,7 @@ from fastefpi.scoring import ScoringFunction
 AUTO_SMALL_ROWS = 2000
 AUTO_SMALL_TREES = 300
 
-_VALID_APPROACHES = ("auto", "fast", "path_sweep", "single_ensemble")
+_VALID_APPROACHES = ("auto", "fast", "path_sweep")
 
 # Printed once per process when "auto" wanted the compiled engine but numba is missing.
 _NUMBA_HINT = r"""
@@ -59,12 +58,6 @@ def _numba_available() -> bool:
     return importlib.util.find_spec("numba") is not None
 
 
-def _tl2cgen_available() -> bool:
-    import importlib.util
-
-    return importlib.util.find_spec("tl2cgen") is not None
-
-
 def _print_numba_hint() -> None:
     global _numba_hint_shown
     if not _numba_hint_shown:
@@ -86,13 +79,6 @@ def _select_approach(approach: str, ensemble, n_rows: int) -> str:
                 "`pip install \"fastefpi[path-sweep]\"` (or `pip install numba`)."
             )
         return "path_sweep"
-    if approach == "single_ensemble":
-        if not _tl2cgen_available():
-            raise ImportError(
-                "approach='single_ensemble' needs tl2cgen. Install it with "
-                "`pip install \"fastefpi[single-ensemble]\"` (or `pip install tl2cgen`)."
-            )
-        return "single_ensemble"
     if approach == "fast":
         return "fast"
 
@@ -108,7 +94,7 @@ def _select_approach(approach: str, ensemble, n_rows: int) -> str:
 
 def _construct(approach_name: str, ensemble):
     """Build the concrete algorithm for a resolved engine name (lazy imports so the base
-    install never needs numba / tl2cgen)."""
+    install never needs numba)."""
     if approach_name == "fast":
         from fastefpi.algorithms.fast_efpi import FastEFPIAlgorithm
 
@@ -117,10 +103,6 @@ def _construct(approach_name: str, ensemble):
         from fastefpi.algorithms.path_sweep import PathSweepAlgorithm
 
         return PathSweepAlgorithm(ensemble)
-    if approach_name == "single_ensemble":
-        from fastefpi.algorithms.single_ensemble import SingleEnsembleAlgorithm
-
-        return SingleEnsembleAlgorithm(ensemble)
     raise ValueError(f"Unknown engine {approach_name!r}.")  # unreachable via _select_approach
 
 
@@ -132,7 +114,7 @@ class FastEFPI:
     model
         A fitted tree ensemble: XGBoost, LightGBM, or scikit-learn HistGradientBoosting /
         RandomForest / ExtraTrees (regression or binary classification).
-    approach : {"auto", "fast", "path_sweep", "single_ensemble"}, default "auto"
+    approach : {"auto", "fast", "path_sweep"}, default "auto"
         The engine to use (see the module docstring). ``"auto"`` decides from the model
         and data size and the available optional dependencies.
 

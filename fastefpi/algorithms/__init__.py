@@ -10,14 +10,10 @@ shared consumers otherwise.
                           (treelite GTIL sweep; no optional deps).
   * ``path_sweep``      -> :class:`fastefpi.algorithms.path_sweep.PathSweepAlgorithm`
                           (compiled per-row sweep; needs the ``path-sweep`` extra: numba).
-  * ``single_ensemble`` -> :class:`fastefpi.algorithms.single_ensemble.SingleEnsembleAlgorithm`
-                          (one tl2cgen-compiled multi-target ensemble; needs the
-                          ``single-ensemble`` extra: tl2cgen).
 
-IMPORTANT: this package intentionally does NOT eagerly import ``path_sweep`` or
-``single_ensemble`` -- they pull in numba / tl2cgen at module load. Import those
-submodules lazily (as :mod:`fastefpi.api` does) so the base install works without the
-optional extras.
+IMPORTANT: this package intentionally does NOT eagerly import ``path_sweep`` -- it pulls
+in numba at module load. Import that submodule lazily (as :mod:`fastefpi.api` does) so
+the base install works without the optional extra.
 """
 
 from fastefpi.algorithms.base import EFPIAlgorithm

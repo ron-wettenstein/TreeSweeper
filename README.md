@@ -16,7 +16,6 @@ Permutation importance normally requires re-predicting the whole model on many p
 ```bash
 pip install -e .                     # core: numpy, treelite, scikit-learn, xgboost
 pip install -e ".[path-sweep]"       # + numba, for the compiled path-sweep engine
-pip install -e ".[single-ensemble]"  # + tl2cgen, for the compiled single-ensemble engine
 pip install -e ".[lightgbm]"         # + LightGBM model loading
 pip install -e ".[test]"             # everything needed to run the test suite
 ```
@@ -62,13 +61,12 @@ For binary classifiers, pass an `XGBClassifier`; predictions use the raw margin 
 
 ## Engines
 
-`FastEFPI` is one API over three interchangeable engines, chosen by `approach`:
+`FastEFPI` is one API over two interchangeable engines, chosen by `approach`:
 
 | `approach` | Engine | Needs | Notes |
 |---|---|---|---|
 | `"fast"` | treelite GTIL sweep | — | always available, no compile step |
 | `"path_sweep"` | compiled per-row sweep | `numba` | ~10× faster on large problems; one-time ~8 s first-run compile (cached) |
-| `"single_ensemble"` | one tl2cgen-compiled multi-target ensemble | `tl2cgen` | folds the whole sweep into a single compiled predict |
 | `"auto"` (default) | picks for you | — | `"fast"` for small problems (where a compile step would dominate) or when numba is missing, else `"path_sweep"` |
 
 All engines share one float64 backend and one set of scoring consumers, so they agree with each other (and with the brute-force oracle) to machine precision; the sampled path is bit-for-bit identical across engines under a shared seed. The engine is resolved on the first call (so `"auto"` can see the row count) and cached, so a single `FastEFPI` computes both importance and PDP from one construction; `fpi.approach_used` reports which engine was chosen.
@@ -118,7 +116,6 @@ python -m pytest tests/test_correctness.py -q -k nan   # NaN tests only
 | `algorithms/base.py` | `EFPIAlgorithm` ABC: the split-prediction contract + shared consumers |
 | `algorithms/fast_efpi.py` | `fast` engine (GTIL sweep) |
 | `algorithms/path_sweep.py`, `algorithms/numba_forest.py` | `path_sweep` engine (compiled per-row sweep) |
-| `algorithms/single_ensemble.py` | `single_ensemble` engine (compiled multi-target ensemble) |
 | `reference.py` | `NaiveReference` (oracle) and `SklearnReference` (cross-check) |
 
 ## Scope

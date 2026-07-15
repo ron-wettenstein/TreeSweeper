@@ -1,11 +1,11 @@
-"""Cross-engine parity: every compiled engine must agree with the FastEFPI (GTIL)
+"""Cross-engine parity: the compiled engine must agree with the FastEFPI (GTIL)
 reference, and with the brute-force ``NaiveReference`` on a representative subset.
 
 The engines share one float64 backend and one set of scoring consumers, so agreement
 with ``approach="fast"`` is tight (only summation order differs). The sampled path is the
-*shared* consumer, so it stays bit-for-bit across engines under a shared seed. Engines
-whose optional dependency is missing are simply not parametrized (the base install has no
-numba / tl2cgen), so this file is a no-op there.
+*shared* consumer, so it stays bit-for-bit across engines under a shared seed. When the
+optional dependency is missing the engine is simply not parametrized (the base install
+has no numba), so this file is a no-op there.
 
 Run with: pytest -q   (or `python -m pytest tests/test_engines.py`).
 """
@@ -45,8 +45,6 @@ def _available_engines():
     engines = []
     if importlib.util.find_spec("numba") is not None:
         engines.append(pytest.param("path_sweep", id="path_sweep"))
-    if importlib.util.find_spec("tl2cgen") is not None:
-        engines.append(pytest.param("single_ensemble", id="single_ensemble"))
     return engines
 
 

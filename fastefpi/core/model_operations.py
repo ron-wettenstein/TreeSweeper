@@ -332,8 +332,8 @@ class SubtreeBuilder:
 
     def seed_nodelists(self, feature: int) -> list[list[dict]]:
         """Merged seed-tree node lists, one per source tree that splits on
-        ``feature`` (see :meth:`_seed_tree_node_list`). Raw node lists so the
-        single-ensemble path can transform them (assign / negate) before building."""
+        ``feature`` (see :meth:`_seed_tree_node_list`), as raw node lists so a
+        caller can transform them before building."""
         tree_indices = sorted({sn.tree_idx for sn in self.ens.splits_by_feature()[feature]})
         return [
             self._seed_tree_node_list(self.ens.trees[ti], feature) for ti in tree_indices
@@ -349,8 +349,8 @@ class SubtreeBuilder:
 
     def threshold_group_nodelists(self, feature: int) -> list[tuple[float, list[list[dict]]]]:
         """One ``(threshold, [node_list, ...])`` per *distinct* threshold, sorted
-        ascending, bundling every sub-tree splitting on ``feature`` at that threshold.
-        Raw node lists, for the single-ensemble path to assign/negate before building."""
+        ascending, bundling every sub-tree splitting on ``feature`` at that threshold,
+        as raw node lists so a caller can transform them before building."""
         groups: dict[float, list[list[dict]]] = {}
         for sn in self.ens.splits_by_feature()[feature]:
             t = self.ens.trees[sn.tree_idx]
@@ -424,9 +424,7 @@ class SplitValuePredictor:
         sub-tree contains its full descendant subtree and thresholds are processed
         in global sorted order, nested f-splits are handled correctly.
 
-    ``fastefpi.algorithms.single_ensemble.SingleEnsemblePredictor`` is an alternative
-    backend that computes the same stream from ONE compiled multi-target ensemble;
-    per-feature stacking of this stream into a dense matrix lives on
+    Per-feature stacking of this stream into a dense matrix lives on
     :meth:`fastefpi.algorithms.base.EFPIAlgorithm.matrix_per_feature`.
     """
 

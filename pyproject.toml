@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 authors = [{ name = "Ron Wettenstein" }]
 # Core: numpy + treelite are imported at module scope; scikit-learn and xgboost
 # back the supported model loaders / references (imported lazily but part of the
-# advertised surface). LightGBM and tl2cgen are optional (extras below).
+# advertised surface). LightGBM and numba are optional (extras below).
 dependencies = [
     "numpy",
     "treelite>=4,<5",
@@ -21,8 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 lightgbm = ["lightgbm"]                          # LightGBM model loading
 path-sweep = ["numba"]                           # approach="path_sweep": compiled per-row sweep
-single-ensemble = ["tl2cgen"]                    # approach="single_ensemble": compiled multi-target ensemble
-test = ["pytest", "lightgbm", "numba", "tl2cgen"]  # full test suite (every model family + every engine)
+test = ["pytest", "lightgbm", "numba"]           # full test suite (every model family + every engine)
 
 [tool.setuptools.packages.find]
 include = ["fastefpi*"]                  # ships fastefpi and its subpackages (core, algorithms); excludes tests/ and benchmarks/

@@ -84,7 +84,7 @@ v1 scope: **numerical features only; regression and binary classification.** Cat
 
 ## 9. Implementation architecture
 
-One public API, `FastEFPI(model, approach=...)` in [api.py](fastefpi/api.py) (plus functional `permutation_importance` / `partial_dependence`), dispatches to three interchangeable engines: `"fast"` (GTIL sweep), `"path_sweep"` (compiled per-row numba sweep with fused kernels), `"single_ensemble"` (one tl2cgen-compiled multi-target ensemble). `"auto"` picks `"fast"` for small problems (`n<2000` and `T<300`) or when numba is missing, else `"path_sweep"`; resolved lazily on the first call and cached. Package layout (all under [fastefpi/](fastefpi/)):
+One public API, `FastEFPI(model, approach=...)` in [api.py](fastefpi/api.py) (plus functional `permutation_importance` / `partial_dependence`), dispatches to two interchangeable engines: `"fast"` (GTIL sweep) and `"path_sweep"` (compiled per-row numba sweep with fused kernels). `"auto"` picks `"fast"` for small problems (`n<2000` and `T<300`) or when numba is missing, else `"path_sweep"`; resolved lazily on the first call and cached. Package layout (all under [fastefpi/](fastefpi/)):
 
 | Module | Role |
 |---|---|
@@ -94,11 +94,11 @@ One public API, `FastEFPI(model, approach=...)` in [api.py](fastefpi/api.py) (pl
 | [core/result_types.py](fastefpi/core/result_types.py) | link application (`to_prediction`), `PDPResult`, bin utilities. |
 | [core/efpi.py](fastefpi/core/efpi.py), [core/pdp.py](fastefpi/core/pdp.py) | the engine-agnostic EFPI (exact + sampled) and PDP consumers. |
 | [algorithms/base.py](fastefpi/algorithms/base.py) | `EFPIAlgorithm` ABC: the split-prediction contract + shared consumers. |
-| [algorithms/fast_efpi.py](fastefpi/algorithms/fast_efpi.py), [algorithms/path_sweep.py](fastefpi/algorithms/path_sweep.py) (+ [numba_forest.py](fastefpi/algorithms/numba_forest.py)), [algorithms/single_ensemble.py](fastefpi/algorithms/single_ensemble.py) | the three engines. |
+| [algorithms/fast_efpi.py](fastefpi/algorithms/fast_efpi.py), [algorithms/path_sweep.py](fastefpi/algorithms/path_sweep.py) (+ [numba_forest.py](fastefpi/algorithms/numba_forest.py)) | the two engines. |
 | [scoring.py](fastefpi/scoring.py) | `ScoringFunction` ABC + all nine metrics with `is_row_linear`/`greater_is_better`. |
 | [reference.py](fastefpi/reference.py) | `NaiveReference` (brute-force oracle) and `SklearnReference` (sklearn cross-check). |
 
-treelite specifics: no Python node-walk API, so structure is read via `dump_as_json()`; prediction is GTIL (`treelite.gtil.predict` — an **interpreter**, no compilation). **The `"fast"` engine's bottleneck is one `ModelBuilder.commit` per distinct threshold** — which is exactly what the compiled `path_sweep` / `single_ensemble` engines avoid. Packaging: `pyproject.toml`, name `fastefpi`, deps numpy / treelite 4.x / scikit-learn / xgboost, extras `lightgbm`, `path-sweep` (numba), `single-ensemble` (tl2cgen), `test`. Install `pip install -e .[test]`; run `python -m pytest -q` from repo root (~100 s).
+treelite specifics: no Python node-walk API, so structure is read via `dump_as_json()`; prediction is GTIL (`treelite.gtil.predict` — an **interpreter**, no compilation). **The `"fast"` engine's bottleneck is one `ModelBuilder.commit` per distinct threshold** — which is exactly what the compiled `path_sweep` engine avoids. Packaging: `pyproject.toml`, name `fastefpi`, deps numpy / treelite 4.x / scikit-learn / xgboost, extras `lightgbm`, `path-sweep` (numba), `test`. Install `pip install -e .[test]`; run `python -m pytest -q` from repo root (~100 s).
 
 ## 10. Validation methodology
 
@@ -137,4 +137,4 @@ Test matrix ([test_correctness.py](tests/test_correctness.py)): 12 model cases (
 - **Terminology**: the code says `is_row_linear`, the README says "row-separable" — same concept (affine in a sum of per-row terms with label-dependent coefficients).
 - **Naming**: the package is `fastefpi` in `pyproject.toml`; an uncommitted README edit retitles the project "fastEfpi". The package was recently renamed from `fastfpi` to `fastefpi` (older notes referencing `fastfpi/` paths mean this same code).
 - **Caveats the repo's own docs commit to**: the speedup ratio varies with hardware and tree shape ("~100×, roughly two orders of magnitude"); the large-`n` brute-force baseline is a cost-counting **lower bound** (speedups conservative); the advantage **narrows with depth**; the sampled path has the `O(nTK)` worst-case memory footprint.
-- **Repo state (2026-07-14)**: branch `main`. The package was refactored to a single public `FastEFPI(model, approach=...)` explainer over three interchangeable engines (`fast` / `path_sweep` / `single_ensemble`); the old `FastFPI` class and the `fastefpi/future_work/` package are gone, the sweep now lives in `core/`, and the engines in `algorithms/` (see §9). README install/quick-start updated to the new API. Older notes referencing `FastFPI`, `tree_operations.py`, or `pdp_and_fpi.py` mean this same code pre-refactor.
+- **Repo state (2026-07-15)**: branch `main`. The package was refactored to a single public `FastEFPI(model, approach=...)` explainer over two interchangeable engines (`fast` / `path_sweep`); the old `FastFPI` class and the `fastefpi/future_work/` package are gone, the sweep now lives in `core/`, and the engines in `algorithms/` (see §9). The `single_ensemble` engine (tl2cgen-compiled multi-target ensemble) was removed 2026-07-15 — path_sweep matched or beat it with a lighter dependency; older notes referencing it (or `FastFPI`, `tree_operations.py`, `pdp_and_fpi.py`) mean pre-refactor code. README install/quick-start reflect the current API.

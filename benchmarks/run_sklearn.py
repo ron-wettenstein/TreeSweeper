@@ -93,7 +93,7 @@ def main():
     p.add_argument("--pdp-repeats", type=int, default=3, help="timing repeats for our PDP")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--approach", default="fast",
-                   choices=["auto", "fast", "path_sweep", "single_ensemble"],
+                   choices=["auto", "fast", "path_sweep"],
                    help="FastEFPI engine to benchmark (default: fast)")
     args = p.parse_args()
 

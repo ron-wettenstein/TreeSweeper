@@ -78,7 +78,7 @@ def main():
     p.add_argument("--higgs-rows", type=int, default=None,
                    help="cap HIGGS rows (default: full 11M)")
     p.add_argument("--approach", default="fast",
-                   choices=["auto", "fast", "path_sweep", "single_ensemble"],
+                   choices=["auto", "fast", "path_sweep"],
                    help="FastEFPI engine to benchmark (default: fast)")
     args = p.parse_args()
 

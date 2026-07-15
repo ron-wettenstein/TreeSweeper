@@ -1,7 +1,7 @@
 """fastefpi.core -- shared internals used by every algorithm.
 
-Nothing here depends on numba or tl2cgen, so importing :mod:`fastefpi` (and the
-default GTIL-based engine) never requires the optional compiled-engine extras.
+Nothing here depends on numba, so importing :mod:`fastefpi` (and the default
+GTIL-based engine) never requires the optional compiled-engine extra.
 
   * :mod:`fastefpi.core.model_operations` -- ``Tree`` / ``TreeEnsemble`` structural
     view, ``SubtreeBuilder``, GTIL prediction, and the ``SplitValuePredictor`` sweep.
