@@ -107,6 +107,7 @@ class EFPIAlgorithm(ABC):
         metric: Optional[ScoringFunction] = None,
         repetitions: Optional[int] = None,
         random_state=None,
+        batch_size: Optional[int] = None,
     ) -> dict[int, float]:
         if metric is None:
             metric = LogLoss() if self.is_classifier else MSE()
@@ -120,12 +121,17 @@ class EFPIAlgorithm(ABC):
                 "A non-row-separable scoring function (e.g. F1, AUCROC) requires "
                 "`repetitions` for the sampled estimator."
             )
+        if batch_size is not None and batch_size < 1:
+            raise ValueError("batch_size must be a positive integer (or None: one batch).")
         rng = np.random.default_rng(random_state)
-        return self._efpi_sampled(X, y, metric, repetitions, rng)
+        return self._efpi_sampled(X, y, metric, repetitions, rng, batch_size)
 
     # Overridable seams: engines with a fused fast path replace these.
     def _efpi_exact(self, X, y, metric: ScoringFunction) -> dict[int, float]:
         return _efpi_consumers.efpi_exact(self, X, y, metric)
 
-    def _efpi_sampled(self, X, y, metric: ScoringFunction, repetitions: int, rng) -> dict[int, float]:
-        return _efpi_consumers.efpi_sampled(self, X, y, metric, repetitions, rng)
+    def _efpi_sampled(
+        self, X, y, metric: ScoringFunction, repetitions: int, rng,
+        batch_size: Optional[int] = None,
+    ) -> dict[int, float]:
+        return _efpi_consumers.efpi_sampled(self, X, y, metric, repetitions, rng, batch_size)

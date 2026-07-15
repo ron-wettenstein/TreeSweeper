@@ -45,9 +45,15 @@ incidence list:
     feature's sweep is consumed in place (loss / link evaluated only where the
     margin changes; see :mod:`numba_forest`). Rows that never meet a feature
     contribute their full-model term, added once by the driver.
-  * :func:`path_sweep_matrix_kernel` (dense per-feature matrices for the sampled
-    and custom-metric paths): per (row, selected feature), one descent restricted
-    to the trees that split on the feature (static ``feature_trees`` mask).
+  * :func:`path_sweep_matrix_kernel` (dense per-feature matrices for the
+    custom-metric streaming path): per (row, selected feature), one descent
+    restricted to the trees that split on the feature (static ``feature_trees``
+    mask).
+  * :func:`path_sweep_sampled_kernel` (sampled FPI -- F1, AUCROC, ...): the same
+    per-(row, feature) walk, but each repetition's permuted margin is gathered
+    straight from the row's O(s) bin vector, so the dense matrix is never built;
+    ``batch_size`` batches the repetitions to cap memory at O(batch * n)
+    (see ``SAMPLED_EFPI.md``).
 
 The NaN bin is one extra default-direction descent per incident pair.
 Single-threaded by design (see :mod:`numba_forest`).
@@ -60,7 +66,7 @@ import numpy as np
 from numba import njit
 
 from fastefpi.core.model_operations import SplitPrediction
-from fastefpi.core.result_types import PDPResult, to_prediction
+from fastefpi.core.result_types import PDPResult, bin_ids, to_prediction
 from fastefpi.scoring import R2, Recall, ScoringFunction
 from fastefpi.algorithms.base import EFPIAlgorithm
 from fastefpi.algorithms.numba_forest import (
@@ -304,6 +310,41 @@ def path_sweep_fused_kernel(
 
 
 @njit(cache=True)
+def _collect_feature_entries(
+    X, i, f, tree_mask,
+    root_of_tree, feature, threshold, left, right, default_left, leaf_value, op_le,
+    entry_buf, leaf_buf,
+):
+    """Descend the ``tree_mask``-selected trees with row ``i``'s actual values and
+    record, per tree whose path meets an ``f``-node, that first node and the pair's
+    actual leaf (the inputs of :func:`_sweep_feature`). Returns the pair count."""
+    count = 0
+    for t in range(root_of_tree.shape[0]):
+        if tree_mask[t] == 0:
+            continue
+        node = root_of_tree[t]
+        entry = np.int32(-1)
+        fv = feature[node]
+        while fv >= 0:
+            if fv == f and entry < 0:
+                entry = node
+            x = X[i, fv]
+            if x != x:
+                go_left = default_left[node] != 0
+            elif op_le:
+                go_left = x <= threshold[node]
+            else:
+                go_left = x < threshold[node]
+            node = left[node] if go_left else right[node]
+            fv = feature[node]
+        if entry >= 0:  # f is on this row's path in this tree
+            entry_buf[count] = entry
+            leaf_buf[count] = leaf_value[node]
+            count += 1
+    return count
+
+
+@njit(cache=True)
 def path_sweep_matrix_kernel(
     X, f, s, tree_mask, full_margin,
     root_of_tree, feature, threshold, left, right, default_left, leaf_value,
@@ -312,9 +353,8 @@ def path_sweep_matrix_kernel(
 ):
     """Fill one feature's dense margin matrix ``M[n, s+2]`` (rows are written
     whole, so the caller may pass uninitialized memory; the NaN column is absent
-    when unsupported). Per row: descend the trees that split on ``f``
-    (``tree_mask``) with the row's actual values to collect each pair's first
-    ``f``-node and actual leaf, then sweep the group. Scratch is O(T + D)."""
+    when unsupported). Per row: collect the incident pairs, sweep the group into
+    the matrix row. Scratch is O(T + D)."""
     n = X.shape[0]
     n_trees = root_of_tree.shape[0]
     entry_buf = np.empty(n_trees, np.int32)   # at most one entry per tree
@@ -322,29 +362,10 @@ def path_sweep_matrix_kernel(
     pend_node = np.empty(max_path, np.int32)
     pend_bin = np.empty(max_path, np.int32)
     for i in range(n):
-        count = 0
-        for t in range(n_trees):
-            if tree_mask[t] == 0:
-                continue
-            node = root_of_tree[t]
-            entry = np.int32(-1)
-            fv = feature[node]
-            while fv >= 0:
-                if fv == f and entry < 0:
-                    entry = node
-                x = X[i, fv]
-                if x != x:
-                    go_left = default_left[node] != 0
-                elif op_le:
-                    go_left = x <= threshold[node]
-                else:
-                    go_left = x < threshold[node]
-                node = left[node] if go_left else right[node]
-                fv = feature[node]
-            if entry >= 0:  # f is on this row's path in this tree
-                entry_buf[count] = entry
-                leaf_buf[count] = leaf_value[node]
-                count += 1
+        count = _collect_feature_entries(
+            X, i, f, tree_mask, root_of_tree, feature, threshold, left, right,
+            default_left, leaf_value, op_le, entry_buf, leaf_buf,
+        )
         _sweep_feature(
             X, i, f, s, full_margin[i], entry_buf[:count], leaf_buf[:count],
             feature, threshold, left, right, default_left, leaf_value,
@@ -352,22 +373,63 @@ def path_sweep_matrix_kernel(
         )
 
 
+@njit(cache=True)
+def path_sweep_sampled_kernel(
+    X, f, s, tree_mask, full_margin,
+    root_of_tree, feature, threshold, left, right, default_left, leaf_value,
+    node_bin, op_le, supports_nan, max_path,
+    permuted_bins, out_margins,
+):
+    """Fused sampled-FPI gather for one feature: per row, sweep the row's O(s)
+    margin-per-bin vector (same walk as the matrix kernel) and immediately read
+    each repetition's donor bin out of it --
+    ``out_margins[r, i] = row_margins[permuted_bins[r, i]]`` -- so only the row
+    vector ever exists; the ``(n, s+2)`` matrix is never materialized. Scratch is
+    O(T + D + s)."""
+    n = X.shape[0]
+    n_trees = root_of_tree.shape[0]
+    n_reps = permuted_bins.shape[0]
+    n_cols = s + 2 if supports_nan else s + 1
+    entry_buf = np.empty(n_trees, np.int32)
+    leaf_buf = np.empty(n_trees, np.float64)
+    pend_node = np.empty(max_path, np.int32)
+    pend_bin = np.empty(max_path, np.int32)
+    row = np.empty(n_cols, np.float64)
+    for i in range(n):
+        count = _collect_feature_entries(
+            X, i, f, tree_mask, root_of_tree, feature, threshold, left, right,
+            default_left, leaf_value, op_le, entry_buf, leaf_buf,
+        )
+        _sweep_feature(
+            X, i, f, s, full_margin[i], entry_buf[:count], leaf_buf[:count],
+            feature, threshold, left, right, default_left, leaf_value,
+            node_bin, op_le, supports_nan, pend_node, pend_bin, row,
+        )
+        for r in range(n_reps):
+            out_margins[r, i] = row[permuted_bins[r, i]]
+
+
 class PathSweepEngine(NumbaEngineBase):
     """Sweep backend running the compiled row-by-row path sweep."""
 
     _fused_kernel = staticmethod(path_sweep_fused_kernel)
     _matrix_kernel = staticmethod(path_sweep_matrix_kernel)
+    _sampled_kernel = staticmethod(path_sweep_sampled_kernel)
 
 
 class PathSweepAlgorithm(EFPIAlgorithm):
     """Compiled per-row path-sweep engine (``approach="path_sweep"``).
 
     Supplies the split-prediction stream from the numba engine's native dense per-feature
-    matrices, and overrides the exact-EFPI and PDP paths with fused in-kernel consumers
-    for the built-in row-linear metrics -- the loss / link is evaluated only where the
-    margin changes and the full ``(n, s+2)`` matrix is never materialized. Custom metrics
-    fall back to the shared streaming consumer; the sampled path is the shared one
-    unchanged (so it stays bit-for-bit with the other engines under a shared seed)."""
+    matrices, and overrides all three importance/PDP paths with fused in-kernel consumers:
+    exact EFPI and PDP for the built-in row-linear metrics (loss / link evaluated only
+    where the margin changes), and the sampled estimator for *any* metric (each
+    repetition's donor bin gathered straight from the per-row sweep vector, see
+    ``SAMPLED_EFPI.md``) -- so the ``(n, s+2)`` matrix is never materialized on any of
+    them. Custom row-linear metrics fall back to the shared streaming consumer. The
+    sampled override scores the identical permuted vectors in the identical order as the
+    shared consumer, so it stays bit-for-bit with the other engines (and
+    ``NaiveReference``) under a shared seed, for every ``batch_size``."""
 
     _engine_cls = PathSweepEngine
 
@@ -424,6 +486,42 @@ class PathSweepAlgorithm(EFPIAlgorithm):
                 self.ensemble.searchsorted_side,
             )
         return results
+
+    def _efpi_sampled(
+        self, X, y, metric: ScoringFunction, repetitions: int, rng,
+        batch_size: Optional[int] = None,
+    ) -> dict[int, float]:
+        """Fused sampled estimator (any metric): draws the same permutations in the
+        same order as the shared consumer, but gathers each repetition's permuted
+        margins inside the kernel -- O(batch * n) working memory instead of
+        O(n * (s + repetitions)), at one sweep pass per batch. Bit-for-bit equal to
+        the shared consumer for every ``batch_size``."""
+        engine = self._engine
+        X = engine._prepared(X)
+        full_margin = engine.predict_margin(X)
+        baseline_score = metric(y, to_prediction(full_margin, self.is_classifier))
+        n_rows = X.shape[0]
+        batch = repetitions if batch_size is None else min(batch_size, repetitions)
+        importance: dict[int, float] = {}
+        for feature in engine.data.features:
+            thresholds = engine.data.thresholds[feature]
+            row_bins = bin_ids(X[:, feature], thresholds, self.ensemble.searchsorted_side)
+            score_sum = 0.0
+            for batch_start in range(0, repetitions, batch):
+                batch_reps = min(batch, repetitions - batch_start)
+                permuted_bins = np.empty((batch_reps, n_rows), dtype=np.int64)
+                for rep in range(batch_reps):
+                    permuted_bins[rep] = row_bins[rng.permutation(n_rows)]
+                permuted_margins = engine.sampled_margins(
+                    X, feature, permuted_bins, full_margin
+                )
+                permuted_preds = to_prediction(permuted_margins, self.is_classifier)
+                for rep in range(batch_reps):
+                    score_sum += metric(y, permuted_preds[rep])
+            importance[feature] = metric.signed_importance(
+                score_sum / repetitions - baseline_score
+            )
+        return importance
 
     def _efpi_exact(self, X, y, metric: ScoringFunction) -> dict[int, float]:
         spec = _fused_loss_spec(metric)

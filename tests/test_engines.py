@@ -119,8 +119,9 @@ def test_engine_exact_metrics_match_fast(approach, binary, metric_classes):
 @pytest.mark.parametrize("approach", ENGINES)
 @pytest.mark.parametrize("family,binary,nan", _BINARY_MODEL_CASES)
 def test_engine_sampled_matches_fast(approach, family, binary, nan):
-    # Shared sampled consumer + same feature order and draw count -> identical
-    # permutations under a shared seed; margins agree to float64 rounding.
+    # Same feature order and draw count -> identical permutations under a shared
+    # seed (path_sweep runs its fused gather, not the shared consumer); margins
+    # agree to float64 rounding.
     model, X, y = _make_fitted_model(family, binary, nan)
     ours = FastEFPI(model, approach=approach).permutation_importance(
         X, y, metric=F1(), repetitions=8, random_state=12345
@@ -129,6 +130,31 @@ def test_engine_sampled_matches_fast(approach, family, binary, nan):
         X, y, metric=F1(), repetitions=8, random_state=12345
     )
     _assert_dict_close(ours, reference, TIGHT_ATOL)
+
+
+@pytest.mark.parametrize("approach", [pytest.param("fast", id="fast")] + ENGINES)
+def test_sampled_batch_size_invariant(approach):
+    # Identical rng draw order + identical per-repetition score sequence -> results
+    # are bitwise-equal for every batch size, on every engine (batch_size only caps
+    # the working memory; see SAMPLED_EFPI.md).
+    model, X, y = _make_fitted_model(_xgboost_estimator, binary=True, nan=True)
+    engine = FastEFPI(model, approach=approach)
+    unbatched = engine.permutation_importance(
+        X, y, metric=F1(), repetitions=7, random_state=99
+    )
+    for batch_size in (1, 3, 7, 50):
+        batched = engine.permutation_importance(
+            X, y, metric=F1(), repetitions=7, random_state=99, batch_size=batch_size
+        )
+        assert batched == unbatched
+
+
+def test_sampled_batch_size_validation():
+    model, X, y = _make_fitted_model(_xgboost_estimator, binary=True, nan=False)
+    with pytest.raises(ValueError, match="batch_size"):
+        FastEFPI(model, approach="fast").permutation_importance(
+            X, y, metric=F1(), repetitions=3, batch_size=0
+        )
 
 
 # --------------------------------------------------------------------------- #

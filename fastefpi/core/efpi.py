@@ -50,7 +50,13 @@ def efpi_exact(algo, X: np.ndarray, y: np.ndarray, metric: ScoringFunction) -> d
 
 
 def efpi_sampled(
-    algo, X: np.ndarray, y: np.ndarray, metric: ScoringFunction, repetitions: int, rng
+    algo,
+    X: np.ndarray,
+    y: np.ndarray,
+    metric: ScoringFunction,
+    repetitions: int,
+    rng,
+    batch_size: int | None = None,
 ) -> dict[int, float]:
     """Sampled EFPI estimator for a non-row-linear ``metric``.
 
@@ -58,22 +64,30 @@ def efpi_sampled(
     permuted interval predictions (permuting a column == permuting its bin ids). The
     per-feature draw sequence is fixed by the feature order of
     ``algo.matrix_per_feature`` and ``rng``, so every engine matches ``NaiveReference``
-    (and each other) bit-for-bit under a shared seed."""
+    (and each other) bit-for-bit under a shared seed.
+
+    ``batch_size`` processes the repetitions in batches of that size (default: all at
+    once), capping the permutation/gather buffers at O(batch_size * n). Results are
+    identical for every batch size: the permutations are drawn in the same rng order
+    and each repetition's score is accumulated in the same sequence."""
     baseline_score = metric(y, algo.predict(X))
     n_rows = X.shape[0]
+    batch = repetitions if batch_size is None else min(batch_size, repetitions)
     importance: dict[int, float] = {}
     for feature, thresholds, interval_preds in algo.matrix_per_feature(
         X, progress_desc="EFPI (sampled)"
     ):
         row_bins = bin_ids(X[:, feature], thresholds, algo.ensemble.searchsorted_side)
-        perms = np.empty((repetitions, n_rows), dtype=np.intp)
-        for rep in range(repetitions):
-            perms[rep] = rng.permutation(n_rows)
-        permuted_bins = row_bins[perms]                                    # [reps, n]
-        permuted_margins = interval_preds[np.arange(n_rows)[None, :], permuted_bins]  # gather
-        permuted_preds = to_prediction(permuted_margins, algo.is_classifier)
         score_sum = 0.0
-        for rep in range(repetitions):
-            score_sum += metric(y, permuted_preds[rep])
+        for batch_start in range(0, repetitions, batch):
+            batch_reps = min(batch, repetitions - batch_start)
+            perms = np.empty((batch_reps, n_rows), dtype=np.intp)
+            for rep in range(batch_reps):
+                perms[rep] = rng.permutation(n_rows)
+            permuted_bins = row_bins[perms]                                    # [batch, n]
+            permuted_margins = interval_preds[np.arange(n_rows)[None, :], permuted_bins]  # gather
+            permuted_preds = to_prediction(permuted_margins, algo.is_classifier)
+            for rep in range(batch_reps):
+                score_sum += metric(y, permuted_preds[rep])
         importance[feature] = metric.signed_importance(score_sum / repetitions - baseline_score)
     return importance

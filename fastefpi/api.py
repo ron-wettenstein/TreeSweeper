@@ -185,15 +185,23 @@ class FastEFPI:
         metric: Optional[ScoringFunction] = None,
         repetitions: Optional[int] = None,
         random_state=None,
+        batch_size: Optional[int] = None,
     ) -> dict[int, float]:
         """Expected feature permutation importance ``{feature: importance}``.
 
         For a row-linear ``metric`` (MSE, MAE, LogLoss, Accuracy, R2, Recall) this is the
         exact closed-form expectation over all permutations. Non-row-linear metrics (F1,
         Precision, AUCROC) use the sampled estimator and require ``repetitions``. ``metric``
-        defaults to ``LogLoss`` for classifiers and ``MSE`` for regressors."""
+        defaults to ``LogLoss`` for classifiers and ``MSE`` for regressors.
+
+        ``batch_size`` (sampled estimator only) processes the repetitions in batches,
+        capping the estimator's working memory at O(batch_size * n) in exchange for one
+        sweep pass per batch -- the results are identical for every batch size (same
+        permutation draws, same score order). Default ``None``: all repetitions in one
+        batch (one sweep pass, O(repetitions * n) memory). See ``SAMPLED_EFPI.md``."""
         return self._resolve(np.shape(X)[0]).permutation_importance(
-            X, y, metric=metric, repetitions=repetitions, random_state=random_state
+            X, y, metric=metric, repetitions=repetitions, random_state=random_state,
+            batch_size=batch_size,
         )
 
     def pdp(self, X, features=None, centered: bool = True) -> dict[int, PDPResult]:
@@ -216,11 +224,13 @@ def permutation_importance(
     metric: Optional[ScoringFunction] = None,
     repetitions: Optional[int] = None,
     random_state=None,
+    batch_size: Optional[int] = None,
 ) -> dict[int, float]:
     """One-shot expected feature permutation importance. Equivalent to
     ``FastEFPI(model, approach).permutation_importance(X, y, ...)``."""
     return FastEFPI(model, approach).permutation_importance(
-        X, y, metric=metric, repetitions=repetitions, random_state=random_state
+        X, y, metric=metric, repetitions=repetitions, random_state=random_state,
+        batch_size=batch_size,
     )
 
 

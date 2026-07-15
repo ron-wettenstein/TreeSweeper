@@ -212,6 +212,7 @@ class NumbaEngineBase:
 
     _fused_kernel = None
     _matrix_kernel = None
+    _sampled_kernel = None
 
     def __init__(self, ensemble: TreeEnsemble):
         self.ens = ensemble
@@ -331,6 +332,25 @@ class NumbaEngineBase:
             values = (bins_flat[offset:offset + n_cols] + non_incident) / n
             results.append((f, self.data.thresholds[f], values))
         return results, full_margin
+
+    def sampled_margins(
+        self, X: np.ndarray, feature: int, permuted_bins: np.ndarray,
+        full_margin: np.ndarray,
+    ) -> np.ndarray:
+        """Permuted margins ``[batch, n]`` for one feature: per row, the compiled
+        sweep produces the row's O(s) margin-per-bin vector and each repetition's
+        donor bin is read out of it in place -- the dense ``(n, s+2)`` matrix is
+        never materialized. ``X`` must already be ``_prepared`` and ``full_margin``
+        is the full-model margin on it (computed once per call by the consumer)."""
+        d = self.data
+        out_margins = np.empty(permuted_bins.shape, dtype=np.float64)
+        self._sampled_kernel(
+            X, feature, d.thresholds[feature].shape[0], d.feature_trees[feature],
+            full_margin, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
+            d.default_left, d.leaf_value, d.node_bin, d.op_le,
+            self.ens.supports_nan, d.max_path, permuted_bins, out_margins,
+        )
+        return out_margins
 
     # -- generic contract: dense per-feature matrices ------------------------- #
     def feature_matrices(
