@@ -87,7 +87,8 @@ class BenchRow:
 def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1,
               approach: str = "fast") -> tuple[float, dict]:
     fpi = FastEFPI(model, approach=approach)
-    fpi.permutation_importance(X, y, metric=metric)   # warmup: builds/caches float64 model
+    warmup_n = min(len(X), 10_000)
+    fpi.permutation_importance(X[:warmup_n], y[:warmup_n], metric=metric)   # warmup: builds/caches float64 model
     seconds = best_of(lambda: fpi.permutation_importance(X, y, metric=metric), repeats)
     return seconds, fpi.permutation_importance(X, y, metric=metric)
 
@@ -123,7 +124,7 @@ def estimate_naive_seconds(model, X, y, metric: ScoringFunction, repeats: int = 
     ref = NaiveReference(model)
     n, n_features = X.shape
     n_active = len(ref._features())          # only features with splits are permuted
-    ref._predict(X)                          # warmup / cache
+    ref._predict(X[:min(n, 10_000)])         # warmup / cache
     t_predict = best_of(lambda: ref._predict(X), repeats)
     preds = ref._predict(X)
     t_metric = best_of(lambda: metric(y, preds), repeats)
