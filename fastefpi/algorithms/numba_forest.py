@@ -1,30 +1,28 @@
-"""Shared numba infrastructure for the compiled sweep engines.
+"""Shared numba infrastructure for the compiled path-sweep engine.
 
-The compiled path-sweep engine (:mod:`path_sweep`) uses the skeleton around
-the per-(row, tree) core loop:
+The engine is fully **row-by-row**: every kernel walks the rows in one outer loop
+and holds only per-row scratch, so a call's working memory is O(T*D + F + max_s)
+(trees x path length work buffers, per-feature tables, one margin row) regardless
+of ``n`` -- there are no global (row, tree, feature) work lists. This module holds
+the pieces around the sweep itself:
 
   * a flat, numba-friendly view of the forest (:class:`NumbaForestData`) with a
     precomputed ``node_bin`` -- each split node's threshold position inside its
     own feature's sorted distinct thresholds, so the kernels route by integer
-    bin comparisons instead of float threshold lookups;
-  * one **main descent** over all (row, tree) pairs that produces the full-model
-    margin and, per pair, the distinct features on the row's actual prediction
-    path (a feature not on the path cannot change that pair's prediction: the
-    conditional walk routes identically and never meets it). A first pass counts
-    per (row, feature); the fill pass then writes every incidence directly into
-    its final slot of the (feature, row)-grouped work list -- no sorting;
-  * the drivers: :meth:`NumbaEngineBase.feature_matrices` (dense per-feature
-    matrices) and the **fused consumers** -- exact EFPI and PDP computed inside
-    the kernel from a per-row bin buffer, evaluating the loss / link only where
-    the margin actually changes. The fused paths never materialize the (n, s)
-    matrix.
+    bin comparisons instead of float threshold lookups -- and ``feature_trees``,
+    the static per-(feature, tree) presence mask that lets per-feature kernels
+    skip trees that never split on the feature;
+  * the in-kernel consumers: :func:`_row_efpi_score` / :func:`_row_pdp_accumulate`
+    evaluate the loss / link only where the margin actually changes, so the fused
+    paths never materialize the (n, s) matrix;
+  * the drivers on :class:`NumbaEngineBase`: ``efpi_fused`` / ``pdp_fused`` run the
+    engine's fused kernel (one descent per row, all features consumed in place) and
+    ``feature_matrices`` runs the per-feature matrix kernel to serve the dense
+    contract of the sampled / custom-metric paths.
 
-Engines subclass :class:`NumbaEngineBase` and provide ``_sweep_kernel`` with the
-shared signature (see :mod:`path_sweep`). The owning algorithm
-(:class:`fastefpi.algorithms.path_sweep.PathSweepAlgorithm`) routes the public API to
-the fused paths (``efpi_fused`` / ``pdp_fused``) for the built-in row-linear metrics and
-falls back to the shared consumers for anything else. Everything runs in float64 on
-``prepare_input``-rounded rows, matching the GTIL backend to summation order.
+Engines subclass :class:`NumbaEngineBase` and provide the ``_fused_kernel`` /
+``_matrix_kernel`` staticmethods (signatures in :mod:`path_sweep`). Everything runs
+in float64 on ``prepare_input``-rounded rows, matching the GTIL backend.
 
 All kernels are deliberately **single-threaded** (``@njit`` without
 ``parallel=True``) so benchmark comparisons are like for like; the row loops
@@ -41,10 +39,9 @@ from fastefpi.core.model_operations import TreeEnsemble
 from fastefpi.core.result_types import interval_counts
 from fastefpi.scoring import MAE, MSE, Accuracy, LogLoss, R2, Recall, ScoringFunction
 
-# sweep-kernel modes
-MODE_MATRIX = 0  # write the dense (n, s+2) margin matrix
-MODE_EFPI = 1    # per-row weighted loss over bins -> out_rows
-MODE_PDP = 2     # per-bin link sums -> out_bins
+# fused-kernel consumer modes
+MODE_EFPI = 1    # per-row weighted loss over bins -> per-feature expected-loss sums
+MODE_PDP = 2     # per-bin link sums
 
 # fused loss primitives (MODE_EFPI)
 LOSS_SQ = 0        # (y - p)^2                      -> MSE, R2
@@ -100,6 +97,15 @@ class NumbaForestData:
             node_bin[mask] = np.searchsorted(self.thresholds[f], self.threshold[mask])
         self.node_bin = node_bin
 
+        # static per-(feature, tree) presence: per-feature kernels skip trees
+        # that never split on the feature ([f] is a contiguous (T,) row)
+        feature_trees = np.zeros((ensemble.n_features, self.n_trees), dtype=np.uint8)
+        for t in range(self.n_trees):
+            segment = self.feature[offsets[t]:offsets[t + 1]]
+            for f in np.unique(segment[segment >= 0]):
+                feature_trees[f, t] = 1
+        self.feature_trees = feature_trees
+
         # longest root->leaf path (node count), sizes the per-row scratch buffers
         parent = np.where(cat("parent") >= 0, cat("parent") + per_node_offset, -1)
         depth = np.zeros(parent.shape[0], dtype=np.int64)
@@ -111,7 +117,7 @@ class NumbaForestData:
 
 
 # --------------------------------------------------------------------------- #
-# Kernels shared by both engines
+# Prediction kernel
 # --------------------------------------------------------------------------- #
 @njit(cache=True)
 def predict_margin_kernel(
@@ -139,94 +145,8 @@ def predict_margin_kernel(
         out[i] = acc
 
 
-@njit(cache=True)
-def descent_count_kernel(
-    X, root_of_tree, feature, threshold, left, right, default_left, leaf_value,
-    op_le, max_path,
-    pair_leaf,   # (n_trees * n,) float64 out: actual leaf per pair (t * n + i)
-    counts,      # (n, n_features) int32 out (zeroed): path incidences per feature
-):
-    """Route every (row, tree) pair by the row's actual values; record the leaf
-    margin per pair and how many trees put each feature on this row's path."""
-    n = X.shape[0]
-    n_trees = root_of_tree.shape[0]
-    seen = np.empty(max_path, np.int32)
-    for i in range(n):
-        for t in range(n_trees):
-            node = root_of_tree[t]
-            m = 0
-            fv = feature[node]
-            while fv >= 0:
-                is_dup = False
-                for k in range(m):
-                    if seen[k] == fv:
-                        is_dup = True
-                        break
-                if not is_dup:
-                    seen[m] = fv
-                    m += 1
-                    counts[i, fv] += 1
-                x = X[i, fv]
-                if x != x:
-                    go_left = default_left[node] != 0
-                elif op_le:
-                    go_left = x <= threshold[node]
-                else:
-                    go_left = x < threshold[node]
-                node = left[node] if go_left else right[node]
-                fv = feature[node]
-            pair_leaf[t * n + i] = leaf_value[node]
-
-
-@njit(cache=True)
-def descent_fill_kernel(
-    X, root_of_tree, feature, threshold, left, right, default_left,
-    op_le, max_path,
-    slot_start,    # (n, n_features) int64: first slot of (feature, row) in `pairs`
-    pairs,         # (M,) int32 out: pair ids grouped by feature, then row
-    entry_nodes,   # (M,) int32 out: first f-node on the pair's path, per entry
-):
-    """Second descent: write every (feature, pair) incidence directly into its
-    final (feature, row)-grouped slot -- no sorting. The first f-node on the
-    path is recorded so the sweep kernels can skip the shared (f-independent)
-    prefix of every conditional walk."""
-    n = X.shape[0]
-    n_trees = root_of_tree.shape[0]
-    n_features = slot_start.shape[1]
-    seen = np.empty(max_path, np.int32)
-    cursor = np.empty(n_features, np.int64)
-    for i in range(n):
-        for f in range(n_features):
-            cursor[f] = slot_start[i, f]
-        for t in range(n_trees):
-            node = root_of_tree[t]
-            m = 0
-            fv = feature[node]
-            while fv >= 0:
-                is_dup = False
-                for k in range(m):
-                    if seen[k] == fv:
-                        is_dup = True
-                        break
-                if not is_dup:
-                    seen[m] = fv
-                    m += 1
-                    pairs[cursor[fv]] = np.int32(t * n + i)
-                    entry_nodes[cursor[fv]] = node
-                    cursor[fv] += 1
-                x = X[i, fv]
-                if x != x:
-                    go_left = default_left[node] != 0
-                elif op_le:
-                    go_left = x <= threshold[node]
-                else:
-                    go_left = x < threshold[node]
-                node = left[node] if go_left else right[node]
-                fv = feature[node]
-
-
 # --------------------------------------------------------------------------- #
-# In-kernel consumers (shared by both engines' sweep kernels)
+# In-kernel consumers (used by the engine's fused kernel)
 # --------------------------------------------------------------------------- #
 @njit(inline="always")
 def _loss_value(margin, y_i, loss_id, param, apply_sigmoid):
@@ -280,21 +200,45 @@ def _row_pdp_accumulate(row, n_cols, acc_bins, apply_sigmoid):
 
 
 # --------------------------------------------------------------------------- #
-# Engine base: preprocessing + drivers around the per-feature sweep kernel
+# Engine base: per-call tables + drivers around the row-by-row kernels
 # --------------------------------------------------------------------------- #
 _DUMMY_F8_1D = np.zeros(1, dtype=np.float64)
-_DUMMY_F8_2D = np.zeros((1, 1), dtype=np.float64)
 
 
 class NumbaEngineBase:
-    """Preprocessing and drivers shared by the compiled engines. Subclasses set
-    ``_sweep_kernel`` (staticmethod numba kernel; signature in :mod:`path_sweep`)."""
+    """Tables and drivers shared by the compiled engines. Subclasses set
+    ``_fused_kernel`` / ``_matrix_kernel`` (staticmethod numba kernels;
+    signatures in :mod:`path_sweep`)."""
 
-    _sweep_kernel = None
+    _fused_kernel = None
+    _matrix_kernel = None
 
     def __init__(self, ensemble: TreeEnsemble):
         self.ens = ensemble
         self.data = NumbaForestData(ensemble)
+        # packed per-feature bin layout: feature f's bins (finite intervals +
+        # NaN bin when supported) live at bin_offsets[f]:bin_offsets[f+1] in
+        # every packed per-bin array (fused-kernel weights / PDP sums)
+        n_features = ensemble.n_features
+        extra_bins = 2 if ensemble.supports_nan else 1
+        s_of = np.zeros(n_features, dtype=np.int64)
+        for f in self.data.features:
+            s_of[f] = self.data.thresholds[f].shape[0]
+        n_cols_of = np.where(s_of > 0, s_of + extra_bins, 0)
+        self.s_of = s_of
+        self.bin_offsets = np.zeros(n_features + 1, dtype=np.int64)
+        np.cumsum(n_cols_of, out=self.bin_offsets[1:])
+        self.max_cols = int(max(n_cols_of.max(), 1)) if n_features else 1
+
+    # -- shared per-call preprocessing ---------------------------------------- #
+    def _prepared(self, X: np.ndarray) -> np.ndarray:
+        X = self.ens.prepare_input(X)
+        if not self.ens.supports_nan and np.isnan(X).any():
+            raise ValueError(
+                "X contains NaN but this model type (RandomForest / ExtraTrees) "
+                "rejects NaN inputs."
+            )
+        return X
 
     def predict_margin(self, X: np.ndarray) -> np.ndarray:
         d = self.data
@@ -306,90 +250,19 @@ class NumbaEngineBase:
         )
         return out + d.base_score
 
-    # -- shared per-X preprocessing ------------------------------------------ #
-    def _prepare_sweep(self, X: np.ndarray):
-        """prepare_input + the two descent passes. Returns ``(X, pair_leaf,
-        full_margin, feature_offsets, pairs, entry_nodes, row_ptr_of)`` where
-        ``pairs`` / ``entry_nodes`` are the (feature, row)-grouped work lists
-        (pair id + its first f-node) and ``row_ptr_of(f)`` builds one feature's
-        row CSR pointer."""
-        ens, d = self.ens, self.data
-        X = ens.prepare_input(X)
-        if not ens.supports_nan and np.isnan(X).any():
-            raise ValueError(
-                "X contains NaN but this model type (RandomForest / ExtraTrees) "
-                "rejects NaN inputs."
-            )
-        n = X.shape[0]
-        if n * d.n_trees >= 2**31:
-            raise NotImplementedError("row x tree pair count exceeds int32 range")
-
-        pair_leaf = np.empty(n * d.n_trees, dtype=np.float64)
-        counts = np.zeros((n, ens.n_features), dtype=np.int32)
-        descent_count_kernel(
-            X, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
-            d.default_left, d.leaf_value, d.op_le, d.max_path, pair_leaf, counts,
-        )
-        full_margin = pair_leaf.reshape(d.n_trees, n).sum(axis=0) + d.base_score
-
-        totals = counts.sum(axis=0, dtype=np.int64)                  # (F,)
-        feature_offsets = np.zeros(ens.n_features + 1, dtype=np.int64)
-        np.cumsum(totals, out=feature_offsets[1:])
-        column_cum = np.zeros((n, ens.n_features), dtype=np.int64)   # exclusive per column
-        np.cumsum(counts[:-1], axis=0, out=column_cum[1:])
-        slot_start = column_cum + feature_offsets[:-1]
-        pairs = np.empty(feature_offsets[-1], dtype=np.int32)
-        entry_nodes = np.empty(feature_offsets[-1], dtype=np.int32)
-        descent_fill_kernel(
-            X, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
-            d.default_left, d.op_le, d.max_path, slot_start, pairs, entry_nodes,
-        )
-
-        def row_ptr_of(f: int) -> np.ndarray:
-            row_ptr = np.empty(n + 1, dtype=np.int64)
-            row_ptr[:n] = column_cum[:, f]
-            row_ptr[n] = totals[f]
-            return row_ptr
-
-        return X, pair_leaf, full_margin, feature_offsets, pairs, entry_nodes, row_ptr_of
-
-    def _run_kernel(self, context, f, mode, M, y, weights, loss_id, param,
-                    apply_sigmoid, out_rows, out_bins):
-        X, pair_leaf, full_margin, feature_offsets, pairs, entry_nodes, row_ptr_of = context
+    def _run_fused(self, X, mode, feature_mask, y, weights_flat, loss_id, param,
+                   apply_sigmoid, acc_f, baseline_out, bins_flat, inc_link, total_link):
         d = self.data
-        s = d.thresholds[f].shape[0]
-        block = slice(feature_offsets[f], feature_offsets[f + 1])
-        self._sweep_kernel(
-            X, f, s, row_ptr_of(f), pairs[block], entry_nodes[block],
-            d.feature, d.threshold, d.left, d.right,
+        full_margin = np.empty(X.shape[0], dtype=np.float64)
+        self._fused_kernel(
+            X, y, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
             d.default_left, d.leaf_value, d.node_bin, d.op_le,
-            self.ens.supports_nan, pair_leaf, full_margin, d.max_path,
-            mode, M, y, weights, loss_id, param, apply_sigmoid,
-            out_rows, out_bins,
+            self.ens.supports_nan, d.base_score, d.max_path,
+            self.s_of, self.bin_offsets, feature_mask, self.max_cols,
+            mode, weights_flat, loss_id, param, apply_sigmoid,
+            acc_f, baseline_out, bins_flat, inc_link, total_link, full_margin,
         )
-
-    def _n_cols(self, s: int) -> int:
-        return s + 2 if self.ens.supports_nan else s + 1
-
-    # -- generic contract: dense per-feature matrices ------------------------- #
-    def feature_matrices(
-        self, X: np.ndarray, features: Optional[set] = None
-    ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-        """Yields ``(feature, thresholds[s], margins[n, s+2])`` per feature;
-        the NaN column is last and absent for models that reject NaN. ``features``
-        skips the sweep kernel for unselected features (``None`` = all)."""
-        context = self._prepare_sweep(X)
-        n = context[0].shape[0]
-        for f in self.data.features:
-            if features is not None and f not in features:
-                continue
-            thresholds = self.data.thresholds[f]
-            margins = np.zeros((n, self._n_cols(thresholds.shape[0])))
-            self._run_kernel(
-                context, f, MODE_MATRIX, margins, _DUMMY_F8_1D, _DUMMY_F8_1D,
-                0, 0.0, False, _DUMMY_F8_1D, _DUMMY_F8_1D,
-            )
-            yield f, thresholds, margins
+        return full_margin
 
     # -- fused consumers ------------------------------------------------------ #
     def efpi_fused(
@@ -397,24 +270,33 @@ class NumbaEngineBase:
     ) -> tuple[dict[int, float], np.ndarray]:
         """Exact expected score per feature for one fused loss primitive:
         ``E_f = mean_i sum_b weight_b * loss(y_i, margin_ib)`` with bin weights
-        from the empirical column distribution. No dense matrix. Also returns
-        the full-model margin (a by-product of the sweep) for the baseline."""
-        context = self._prepare_sweep(X)
-        X_prepared, full_margin = context[0], context[2]
-        n = X_prepared.shape[0]
+        from the empirical column distribution. One row-by-row kernel pass over
+        all features; no dense matrix. Also returns the full-model margin (a
+        by-product of the descent) for the baseline."""
+        X = self._prepared(X)
+        n = X.shape[0]
         y = np.ascontiguousarray(y, dtype=np.float64)
-        out_rows = np.empty(n, dtype=np.float64)
-        expected: dict[int, float] = {}
+        weights_flat = np.zeros(self.bin_offsets[-1], dtype=np.float64)
         for f in self.data.features:
-            thresholds = self.data.thresholds[f]
-            weights = interval_counts(
-                X_prepared, f, thresholds, self.ens.searchsorted_side
-            )[: self._n_cols(thresholds.shape[0])].astype(np.float64) / n
-            self._run_kernel(
-                context, f, MODE_EFPI, _DUMMY_F8_2D, y, weights,
-                loss_id, param, apply_sigmoid, out_rows, _DUMMY_F8_1D,
+            offset = self.bin_offsets[f]
+            n_cols = self.bin_offsets[f + 1] - offset
+            counts = interval_counts(
+                X, f, self.data.thresholds[f], self.ens.searchsorted_side
             )
-            expected[f] = float(out_rows.mean())
+            weights_flat[offset:offset + n_cols] = counts[:n_cols].astype(np.float64) / n
+        feature_mask = np.ones(self.ens.n_features, dtype=np.uint8)
+        loss_sums = np.zeros(self.ens.n_features, dtype=np.float64)
+        baseline_sum = np.zeros(1, dtype=np.float64)
+        full_margin = self._run_fused(
+            X, MODE_EFPI, feature_mask, y, weights_flat, loss_id, param,
+            apply_sigmoid, loss_sums, baseline_sum,
+            _DUMMY_F8_1D, _DUMMY_F8_1D, _DUMMY_F8_1D,
+        )
+        # loss_sums[f] holds sum_i (E_if - baseline_i) over rows where f is on the
+        # path; rows where it is not contribute their baseline loss unchanged.
+        expected = {
+            f: float((loss_sums[f] + baseline_sum[0]) / n) for f in self.data.features
+        }
         return expected, full_margin
 
     def pdp_fused(
@@ -423,20 +305,64 @@ class NumbaEngineBase:
         """Per selected feature ``(feature, thresholds, per-bin link means)``
         (NaN bin last when supported) without materializing the margin matrix,
         plus the full-model margin for the centering term."""
-        context = self._prepare_sweep(X)
-        n, full_margin = context[0].shape[0], context[2]
+        X = self._prepared(X)
+        n = X.shape[0]
+        selected = [
+            f for f in self.data.features if features is None or f in features
+        ]
+        feature_mask = np.zeros(self.ens.n_features, dtype=np.uint8)
+        for f in selected:
+            feature_mask[f] = 1
+        bins_flat = np.zeros(self.bin_offsets[-1], dtype=np.float64)
+        incident_link = np.zeros(self.ens.n_features, dtype=np.float64)
+        total_link = np.zeros(1, dtype=np.float64)
+        full_margin = self._run_fused(
+            X, MODE_PDP, feature_mask, _DUMMY_F8_1D, _DUMMY_F8_1D, 0, 0.0,
+            apply_sigmoid, _DUMMY_F8_1D, _DUMMY_F8_1D,
+            bins_flat, incident_link, total_link,
+        )
+        # bins_flat holds link sums over rows where f is on the path; every other
+        # row contributes its full-model link to every bin of f.
         results = []
-        for f in self.data.features:
+        for f in selected:
+            offset = self.bin_offsets[f]
+            n_cols = self.bin_offsets[f + 1] - offset
+            non_incident = total_link[0] - incident_link[f]
+            values = (bins_flat[offset:offset + n_cols] + non_incident) / n
+            results.append((f, self.data.thresholds[f], values))
+        return results, full_margin
+
+    # -- generic contract: dense per-feature matrices ------------------------- #
+    def feature_matrices(
+        self, X: np.ndarray, features: Optional[set] = None
+    ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+        """Yields ``(feature, thresholds[s], margins[n, s+2])`` per feature;
+        the NaN column is last and absent for models that reject NaN. ``features``
+        skips the sweep kernel for unselected features (``None`` = all). One
+        full-forest descent per (row, selected feature), restricted to the trees
+        that split on the feature."""
+        X = self._prepared(X)
+        d = self.data
+        n = X.shape[0]
+        raw_margin = np.empty(n, dtype=np.float64)
+        predict_margin_kernel(
+            X, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
+            d.default_left, d.leaf_value, d.op_le, raw_margin,
+        )
+        full_margin = raw_margin + d.base_score
+        for f in d.features:
             if features is not None and f not in features:
                 continue
-            thresholds = self.data.thresholds[f]
-            out_bins = np.zeros(self._n_cols(thresholds.shape[0]))
-            self._run_kernel(
-                context, f, MODE_PDP, _DUMMY_F8_2D, _DUMMY_F8_1D, _DUMMY_F8_1D,
-                0, 0.0, apply_sigmoid, _DUMMY_F8_1D, out_bins,
+            thresholds = d.thresholds[f]
+            n_cols = self.bin_offsets[f + 1] - self.bin_offsets[f]
+            margins = np.empty((n, n_cols), dtype=np.float64)  # kernel writes rows whole
+            self._matrix_kernel(
+                X, f, thresholds.shape[0], d.feature_trees[f], full_margin,
+                d.root_of_tree, d.feature, d.threshold, d.left, d.right,
+                d.default_left, d.leaf_value, d.node_bin, d.op_le,
+                self.ens.supports_nan, d.max_path, margins,
             )
-            results.append((f, thresholds, out_bins / n))
-        return results, full_margin
+            yield f, thresholds, margins
 
 
 # --------------------------------------------------------------------------- #
