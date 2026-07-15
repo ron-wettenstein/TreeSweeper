@@ -84,8 +84,9 @@ class BenchRow:
     sklearn_fpi_seconds: float = float("nan")  # one sklearn permutation_importance, n_repeats=1 (nan if skipped)
 
 
-def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1) -> tuple[float, dict]:
-    fpi = FastEFPI(model, approach="fast")
+def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1,
+              approach: str = "fast") -> tuple[float, dict]:
+    fpi = FastEFPI(model, approach=approach)
     fpi.permutation_importance(X, y, metric=metric)   # warmup: builds/caches float64 model
     seconds = best_of(lambda: fpi.permutation_importance(X, y, metric=metric), repeats)
     return seconds, fpi.permutation_importance(X, y, metric=metric)

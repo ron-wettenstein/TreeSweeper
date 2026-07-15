@@ -38,8 +38,8 @@ RESULTS = Path(__file__).resolve().parent / "results"
 RESULTS.mkdir(exist_ok=True)
 
 
-def bench_pdp(model, X, grid_resolution, repeats):
-    fpi = FastEFPI(model, approach="fast")
+def bench_pdp(model, X, grid_resolution, repeats, approach="fast"):
+    fpi = FastEFPI(model, approach=approach)
     fpi.pdp(X)  # warmup
     fast_seconds = best_of(lambda: fpi.pdp(X), repeats)
     fast = fpi.pdp(X)
@@ -61,8 +61,8 @@ def bench_pdp(model, X, grid_resolution, repeats):
     return fast_seconds, skl_seconds, worst
 
 
-def bench_sampled_f1(model, X, y, repeats, seed):
-    fpi = FastEFPI(model, approach="fast")
+def bench_sampled_f1(model, X, y, repeats, seed, approach="fast"):
+    fpi = FastEFPI(model, approach=approach)
     fpi.permutation_importance(X, y, metric=F1(), repetitions=repeats, random_state=seed)  # warmup
     fast_seconds = best_of(
         lambda: fpi.permutation_importance(X, y, metric=F1(), repetitions=repeats, random_state=seed), 3
@@ -92,13 +92,17 @@ def main():
     p.add_argument("--grid", type=int, default=100, help="sklearn PDP grid_resolution")
     p.add_argument("--pdp-repeats", type=int, default=3, help="timing repeats for our PDP")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--approach", default="fast",
+                   choices=["auto", "fast", "path_sweep", "single_ensemble"],
+                   help="FastEFPI engine to benchmark (default: fast)")
     args = p.parse_args()
 
     names = args.only
 
     print(f"machine: {machine_spec()}")
     print(f"model: XGBoost, {args.trees} trees, depth {args.depth} | "
-          f"n_repeats={args.repeats}, grid={args.grid}, max_rows={args.max_rows}\n")
+          f"n_repeats={args.repeats}, grid={args.grid}, max_rows={args.max_rows}, "
+          f"approach={args.approach}\n")
     header = (f"{'dataset':14s}{'task':21s}{'ours(s)':>10s}{'sklearn(s)':>12s}"
               f"{'speedup':>10s}{'agreement':>12s}")
     print(header); print("-" * len(header))
@@ -111,12 +115,14 @@ def main():
             continue  # both comparisons are on classifiers
         model = train_xgb(X, y, task, n_estimators=args.trees, max_depth=args.depth)
 
-        f_pdp, s_pdp, agree_pdp = bench_pdp(model, X, args.grid, args.pdp_repeats)
+        f_pdp, s_pdp, agree_pdp = bench_pdp(model, X, args.grid, args.pdp_repeats,
+                                            approach=args.approach)
         rows.append([name, "PDP (classifier)", f_pdp, s_pdp, s_pdp / f_pdp, agree_pdp])
         print(f"{name:14s}{'PDP (classifier)':21s}{f_pdp:>10.3f}{s_pdp:>12.3f}"
               f"{s_pdp / f_pdp:>9.1f}x{agree_pdp:>12.1e}")
 
-        f_f1, s_f1, gap_f1 = bench_sampled_f1(model, X, y, args.repeats, args.seed)
+        f_f1, s_f1, gap_f1 = bench_sampled_f1(model, X, y, args.repeats, args.seed,
+                                              approach=args.approach)
         rows.append([name, "sampled F1 EFPI", f_f1, s_f1, s_f1 / f_f1, gap_f1])
         print(f"{name:14s}{'sampled F1 EFPI':21s}{f_f1:>10.3f}{s_f1:>12.3f}"
               f"{s_f1 / f_f1:>9.1f}x{gap_f1:>12.1e}")

@@ -38,11 +38,12 @@ RESULTS = Path(__file__).resolve().parent / "results"
 RESULTS.mkdir(exist_ok=True)
 
 
-def bench_dataset(name, X, y, task, tier, n_trees, max_depth, measure_sklearn=True) -> BenchRow:
+def bench_dataset(name, X, y, task, tier, n_trees, max_depth, measure_sklearn=True,
+                  approach="fast") -> BenchRow:
     model = train_xgb(X, y, task, n_estimators=n_trees, max_depth=max_depth)
     metric = default_metric(task)
 
-    fast_seconds, fast_imp = time_fast(model, X, y, metric)
+    fast_seconds, fast_imp = time_fast(model, X, y, metric, approach=approach)
     est_naive = estimate_naive_seconds(model, X, y, metric)
 
     # Vanilla scikit-learn permutation_importance, one repetition -- the baseline a
@@ -76,12 +77,15 @@ def main():
     p.add_argument("--depth", type=int, default=6)
     p.add_argument("--higgs-rows", type=int, default=None,
                    help="cap HIGGS rows (default: full 11M)")
+    p.add_argument("--approach", default="fast",
+                   choices=["auto", "fast", "path_sweep", "single_ensemble"],
+                   help="FastEFPI engine to benchmark (default: fast)")
     args = p.parse_args()
 
     names = args.only or list(datasets.REGISTRY)
 
     print(f"machine: {machine_spec()}")
-    print(f"model: XGBoost, {args.trees} trees, depth {args.depth}\n")
+    print(f"model: XGBoost, {args.trees} trees, depth {args.depth} | approach={args.approach}\n")
     header = f"{'dataset':14s}{'task':7s}{'n':>10s}{'F':>4s}{'fast(s)':>10s}{'naive(s)':>13s}{'speedup':>10s}{'sk_fpi(s)':>11s}{'max|err|':>11s}"
     print(header); print("-" * len(header))
 
@@ -91,7 +95,7 @@ def main():
         X, y, task = datasets.load(name, **load_kwargs)
         tier = datasets.REGISTRY[name][1]
         row = bench_dataset(name, X, y, task, tier, args.trees, args.depth,
-                            measure_sklearn=(name != "higgs"))
+                            measure_sklearn=(name != "higgs"), approach=args.approach)
         rows.append(row)
         flag = "*" if row.naive_estimated else " "
         err = "-" if np.isnan(row.max_abs_error) else f"{row.max_abs_error:.1e}"
