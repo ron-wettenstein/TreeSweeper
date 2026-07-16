@@ -168,3 +168,18 @@ class AUCROC(ScoringFunction):
         if np.unique(y).size < 2:
             return 0.5
         return float(roc_auc_score(y, np.asarray(p)))
+
+
+class Correlation(ScoringFunction):
+    # Pearson r between labels and predictions. Its denominator (predicted-value std)
+    # varies under permutation -> ratio of varying sums -> not row-separable, like
+    # F1/AUCROC -> sampled path.
+    is_row_linear = False
+    greater_is_better = True
+
+    def __call__(self, y, p):
+        y = np.asarray(y, float)
+        p = np.asarray(p, float)
+        if np.std(y) == 0 or np.std(p) == 0:
+            return 0.0
+        return float(np.corrcoef(y, p)[0, 1])

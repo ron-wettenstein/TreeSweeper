@@ -107,12 +107,30 @@ class SklearnReference:
         return result.importances_mean
 
     @staticmethod
-    def pdp(estimator, X, features, grid_resolution: int = 100):
+    def pdp(estimator, X, features, grid_resolution: int = 100, response_method: str = "auto"):
         from sklearn.inspection import partial_dependence
 
         return {
             feature: partial_dependence(
-                estimator, X, [feature], grid_resolution=grid_resolution, kind="average"
+                estimator, X, [feature], grid_resolution=grid_resolution, kind="average",
+                response_method=response_method,
             )
             for feature in features
+        }
+
+    @staticmethod
+    def full_pdp(estimator, X, feature_points: dict, response_method: str = "auto"):
+        """Brute-force full-resolution PDP: one ``partial_dependence`` call per feature
+        with ``custom_values`` set to that feature's exact grid (e.g. every split
+        threshold), instead of a percentile-based grid. ``feature_points`` maps a
+        feature (index or name, matching ``features`` passed to ``partial_dependence``)
+        to its 1-D array of grid values."""
+        from sklearn.inspection import partial_dependence
+
+        return {
+            feature: partial_dependence(
+                estimator, X, [feature], custom_values={feature: np.asarray(values)},
+                kind="average", response_method=response_method,
+            )
+            for feature, values in feature_points.items()
         }

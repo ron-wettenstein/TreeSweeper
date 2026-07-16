@@ -1,0 +1,2 @@
+dataset,task,n,n_features,v1_seconds,v2_seconds,sklearn_seconds,v1_vs_sklearn_gap,v2_vs_sklearn_gap,v1_vs_v2_max_abs_diff
+california,regression,20640,8,13.024693100014701,1.7601906000636518,0.7874644000548869,0.0018987282773873515,0.0018987282773873515,0.0

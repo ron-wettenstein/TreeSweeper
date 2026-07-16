@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import platform
 import time
-from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
+import pandas as pd
 
-from fastefpi import FastEFPI, MSE, LogLoss, NaiveReference
+from fastefpi import (
+    MSE, Accuracy, Correlation, F1, FastEFPI, LogLoss, NaiveReference, R2,
+)
 from fastefpi.scoring import ScoringFunction
 
 
@@ -44,8 +46,11 @@ def machine_spec() -> str:
 def train_xgb(X, y, task: str, n_estimators: int, max_depth: int, seed: int = 0):
     import xgboost as xgb
 
+    # n_jobs=1 (not -1): XGBoost's n_jobs also controls predict, and every fastefpi
+    # engine (GTIL, numba path_sweep) predicts single-threaded, so multi-threaded
+    # XGBoost/sklearn predicts would be an apples-to-oranges speed comparison.
     common = dict(n_estimators=n_estimators, max_depth=max_depth,
-                  learning_rate=0.3, random_state=seed, n_jobs=-1, tree_method="hist")
+                  learning_rate=0.3, random_state=seed, n_jobs=1, tree_method="hist")
     model = (xgb.XGBClassifier(**common) if task == "binary" else xgb.XGBRegressor(**common))
     return model.fit(X, y)
 
@@ -68,54 +73,100 @@ def default_metric(task: str) -> ScoringFunction:
     return LogLoss() if task == "binary" else MSE()
 
 
-@dataclass
-class BenchRow:
-    name: str
-    task: str
-    n: int
-    n_features: int
-    n_trees: int
-    max_depth: int
-    fast_seconds: float
-    naive_seconds: float          # measured or estimated
-    naive_estimated: bool         # True => extrapolated via cost counting
-    speedup: float
-    max_abs_error: float          # vs full brute force (nan if not computed)
-    sklearn_fpi_seconds: float = float("nan")  # one sklearn permutation_importance, n_repeats=1 (nan if skipped)
+def exact_efpi_metric(task: str) -> ScoringFunction:
+    """Metric for the exact-EFPI table: Accuracy (classification) / R2 (regression) --
+    both row-linear, so they admit the closed-form exact path."""
+    return Accuracy() if task == "binary" else R2()
 
 
-def time_fast(model, X, y, metric: ScoringFunction, repeats: int = 1,
-              approach: str = "fast") -> tuple[float, dict]:
+def sampled_fpi_metric(task: str) -> ScoringFunction:
+    """Metric for the 5-repeat sampled-FPI table: F1 (classification) / Pearson
+    correlation (regression) -- both non-row-linear, so they need the sampled path."""
+    return F1() if task == "binary" else Correlation()
+
+
+def pearson_scorer(y_true, y_pred) -> float:
+    """Pearson r, for use as a plain custom scikit-learn scorer (no built-in scorer
+    *string* exists for this -- ``get_scorer_names()`` has no correlation entry)."""
+    y_true = np.asarray(y_true, float)
+    y_pred = np.asarray(y_pred, float)
+    if np.std(y_true) == 0 or np.std(y_pred) == 0:
+        return 0.0
+    return float(np.corrcoef(y_true, y_pred)[0, 1])
+
+
+def sklearn_fpi_scoring(task: str):
+    """scikit-learn ``permutation_importance`` ``scoring=`` value matching
+    ``sampled_fpi_metric``: the ``"f1"`` string for classification, a
+    ``make_scorer(pearson_scorer)`` for regression."""
+    if task == "binary":
+        return "f1"
+    from sklearn.metrics import make_scorer
+
+    return make_scorer(pearson_scorer)
+
+
+def to_feature_frame(X: np.ndarray) -> pd.DataFrame:
+    """Wrap ``X`` as a DataFrame with columns ``f0..f{F-1}`` -- XGBoost's own default
+    feature-naming convention, so a DataFrame-trained model dumps identical
+    split-feature ids as an ndarray-trained one. This lets one XGBoost model (trained
+    here) serve fastefpi, scikit-learn, *and* woodelf (which keys its threshold grid
+    off ``data.columns``) without training three separate copies."""
+    return pd.DataFrame(np.asarray(X), columns=[f"f{i}" for i in range(X.shape[1])])
+
+
+def time_fast(model, X, y, metric: ScoringFunction, approach: str = "fast",
+              repetitions: Optional[int] = None, random_state=None) -> tuple[float, dict]:
+    """Warm up (compile/cache, capped to 10K rows), then time ONE
+    ``permutation_importance`` call on the full data -- no repeat-and-take-best."""
     fpi = FastEFPI(model, approach=approach)
     warmup_n = min(len(X), 10_000)
-    fpi.permutation_importance(X[:warmup_n], y[:warmup_n], metric=metric)   # warmup: builds/caches float64 model
-    seconds = best_of(lambda: fpi.permutation_importance(X, y, metric=metric), repeats)
-    return seconds, fpi.permutation_importance(X, y, metric=metric)
+    fpi.permutation_importance(X[:warmup_n], y[:warmup_n], metric=metric,
+                                repetitions=repetitions, random_state=random_state)
+    start = time.perf_counter()
+    importance = fpi.permutation_importance(X, y, metric=metric, repetitions=repetitions,
+                                             random_state=random_state)
+    return time.perf_counter() - start, importance
 
 
-def sklearn_scoring(task: str) -> str:
-    """scikit-learn scoring string matching ``default_metric`` (MSE / LogLoss)."""
-    return "neg_log_loss" if task == "binary" else "neg_mean_squared_error"
+def time_pdp(model, X, approach: str = "fast") -> tuple[float, dict]:
+    """Warm up (capped to 10K rows), then time ONE full-resolution ``.pdp(X)`` call."""
+    fpi = FastEFPI(model, approach=approach)
+    warmup_n = min(len(X), 10_000)
+    fpi.pdp(X[:warmup_n])
+    start = time.perf_counter()
+    result = fpi.pdp(X)
+    return time.perf_counter() - start, result
 
 
-def time_sklearn_fpi_seconds(model, X, y, task: str, repeats: int = 1) -> float:
-    """Wall-clock seconds for ONE scikit-learn ``permutation_importance`` with
-    ``n_repeats=1`` -- a baseline score plus a single permuted re-score per feature
-    (``F + 1`` full-model predictions total). This is the vanilla sklearn feature
-    importance a practitioner would run; we time exactly one repetition so it is
-    directly comparable to a single ``FastEFPI.permutation_importance`` pass.
+def estimate_sklearn_pdp_seconds(model, X, feature_points: dict, response_method: str = "auto",
+                                  n_probe: int = 30) -> float:
+    """Cost-counting estimate of scikit-learn's brute-force full PDP: it does one
+    full-data predict per grid point, ``sum(len(v) for v in feature_points.values())``
+    points total. Times ``n_probe`` single-point ``partial_dependence`` calls (mean,
+    not best-of -- this is a per-unit-cost rate probe, not a "best run" measurement)
+    and multiplies by the total point count."""
+    from sklearn.inspection import partial_dependence
 
-    Best of ``repeats`` timings (default 1: measured once, since on the larger
-    datasets this baseline is slow and we only need its order of magnitude)."""
-    from fastefpi import SklearnReference
+    first_feature, first_values = next(iter(feature_points.items()))
+    probe_value = np.asarray(first_values)[:1]
 
-    scoring = sklearn_scoring(task)
-    return best_of(
-        lambda: SklearnReference.permutation_importance(
-            model, X, y, scoring=scoring, n_repeats=1, random_state=0
-        ),
-        repeats,
-    )
+    def probe():
+        return partial_dependence(
+            model, X, [first_feature], custom_values={first_feature: probe_value},
+            kind="average", response_method=response_method,
+        )
+
+    probe()  # warmup
+    times = []
+    for _ in range(n_probe):
+        start = time.perf_counter()
+        probe()
+        times.append(time.perf_counter() - start)
+    t_per_point = float(np.mean(times))
+
+    total_points = sum(len(v) for v in feature_points.values())
+    return t_per_point * total_points
 
 
 def estimate_naive_seconds(model, X, y, metric: ScoringFunction, repeats: int = 5) -> float:

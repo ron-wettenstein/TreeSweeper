@@ -1,0 +1,2 @@
+dataset,task,n,n_features,v1_seconds,v2_seconds,naive_seconds,naive_estimated,v1_speedup,v2_speedup,v1_max_abs_err,v2_max_abs_err,v1_vs_v2_max_abs_diff
+california,regression,20640,8,14.060775300022215,1.271512100007385,17090.222344500013,False,1215.4537697841606,13440.864891809328,2.3092638912203256e-14,2.886579864025407e-14,1.3766765505351941e-14

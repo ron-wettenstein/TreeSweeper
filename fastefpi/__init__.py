@@ -18,6 +18,7 @@ from fastefpi.reference import NaiveReference, SklearnReference
 from fastefpi.scoring import (
     AUCROC,
     Accuracy,
+    Correlation,
     F1,
     LogLoss,
     MAE,
@@ -44,6 +45,7 @@ __all__ = [
     "Precision",
     "F1",
     "AUCROC",
+    "Correlation",
     "NaiveReference",
     "SklearnReference",
 ]
