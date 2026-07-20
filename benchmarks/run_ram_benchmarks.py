@@ -193,8 +193,7 @@ def main():
 
     tables = {table_id: [] for table_id in args.tables}
     for name in names:
-        tier = datasets.REGISTRY[name][1]
-        print(f"=== {name} (tier={tier}) ===")
+        print(f"=== {name} ===")
         for table_id in args.tables:
             row = bench_ram_table(name, table_id, args.trees, args.depth, args.seed, args.repeats)
             tables[table_id].append(row)

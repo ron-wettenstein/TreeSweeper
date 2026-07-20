@@ -45,7 +45,7 @@ def sweep_depth(depths, n, n_features, n_trees, naive_budget):
     for depth in depths:
         model = train_lgb(X, y, "regression", n_estimators=n_trees, max_depth=depth)
         fast_seconds, fast_imp = time_fast(model, X, y, metric)
-        est_naive = estimate_naive_seconds(model, X, y, metric)
+        est_naive = estimate_naive_seconds(model, X, y, metric).seconds
         measured, err = None, float("nan")
         if est_naive <= naive_budget:
             measured, naive_imp = run_full_naive(model, X, y, metric)

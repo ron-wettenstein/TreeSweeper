@@ -1,24 +1,27 @@
 """Shared benchmarking utilities: timing, model training, correctness, and the
-cost-counting estimator for the (infeasible-at-scale) brute-force baseline.
+cost-counting estimator for the (infeasible-at-scale) brute-force EFPI baseline.
 
-The exact brute-force EFPI does exactly ``n * F`` full-model batch predictions plus
-``n * F`` metric evaluations (one prediction per replacement value, per feature). At
-large ``n`` that is ``O(n^2)`` predictions and cannot be run. We therefore *measure*
+The exact brute-force EFPI does exactly ``n * F_active`` full-model batch predictions
+plus ``n * F_active`` metric evaluations -- one prediction per replacement value
+(``n`` of them) per feature that actually appears in a split (``F_active`` of them).
+At large ``n`` that is ``O(n^2)`` predictions and cannot be run. We therefore *measure*
 the cost of a single full prediction on the real ``n x F`` data and a single metric
 evaluation, and multiply by the exact operation count:
 
-    naive_time  ~=  n * F * (t_predict + t_metric)
+    naive_time  ~=  n * F_active * (t_predict + t_metric)
 
-Only the essential work is counted (predictions + metric), so the estimate is a
-*lower bound* on the true brute-force time and the reported speedups are conservative.
-On small datasets where the full brute force is runnable we check the estimate against
-the measured time (see ``run_datasets.py``).
+Only the essential work is counted (predictions + metric) and ``t_predict`` /
+``t_metric`` are best-of times, so the estimate is a *lower bound* on the true
+brute-force time and the reported speedups are conservative. On the datasets where
+the full brute force is actually run (breast_cancer always; california with
+``--run_slow_naive_approaches``) we validate the estimate against the measured time --
+see the appendix summary printed by ``run_benchmarks.py``.
 """
 from __future__ import annotations
 
 import platform
 import time
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import numpy as np
 import pandas as pd
@@ -139,47 +142,32 @@ def time_pdp(model, X, approach: str = "fast") -> tuple[float, dict]:
     return time.perf_counter() - start, result
 
 
-def estimate_sklearn_pdp_seconds(model, X, feature_points: dict, response_method: str = "auto",
-                                  n_probe: int = 30) -> float:
-    """Cost-counting estimate of scikit-learn's brute-force full PDP: it does one
-    full-data predict per grid point, ``sum(len(v) for v in feature_points.values())``
-    points total. Times ``n_probe`` single-point ``partial_dependence`` calls (mean,
-    not best-of -- this is a per-unit-cost rate probe, not a "best run" measurement)
-    and multiplies by the total point count."""
-    from sklearn.inspection import partial_dependence
-
-    first_feature, first_values = next(iter(feature_points.items()))
-    probe_value = np.asarray(first_values)[:1]
-
-    def probe():
-        return partial_dependence(
-            model, X, [first_feature], custom_values={first_feature: probe_value},
-            kind="average", response_method=response_method,
-        )
-
-    probe()  # warmup
-    times = []
-    for _ in range(n_probe):
-        start = time.perf_counter()
-        probe()
-        times.append(time.perf_counter() - start)
-    t_per_point = float(np.mean(times))
-
-    total_points = sum(len(v) for v in feature_points.values())
-    return t_per_point * total_points
+class NaiveEstimate(NamedTuple):
+    """Cost-counting lower-bound breakdown of the brute-force EFPI time
+    (see the module docstring). ``seconds == n * n_active * (t_predict + t_metric)``;
+    the components are kept so the appendix can report where the estimate comes from."""
+    seconds: float
+    t_predict: float   # one full-data predict on the real n x F data, best-of
+    t_metric: float    # one metric evaluation, best-of
+    n: int
+    n_active: int      # F_active: features that actually appear in a split
 
 
-def estimate_naive_seconds(model, X, y, metric: ScoringFunction, repeats: int = 5) -> float:
-    """Cost-counting lower-bound estimate of the brute-force time (see module docstring).
-    Times one full prediction on the real n x F data and one metric evaluation."""
+def estimate_naive_seconds(model, X, y, metric: ScoringFunction, repeats: int = 5) -> NaiveEstimate:
+    """Cost-counting lower-bound estimate of the brute-force EFPI time (see module
+    docstring). Times one full prediction on the real n x F data and one metric
+    evaluation, and returns the full breakdown."""
     ref = NaiveReference(model)
-    n, n_features = X.shape
+    n, _n_features = X.shape
     n_active = len(ref._features())          # only features with splits are permuted
     ref._predict(X[:min(n, 10_000)])         # warmup / cache
     t_predict = best_of(lambda: ref._predict(X), repeats)
     preds = ref._predict(X)
     t_metric = best_of(lambda: metric(y, preds), repeats)
-    return n * n_active * (t_predict + t_metric)
+    return NaiveEstimate(
+        seconds=n * n_active * (t_predict + t_metric),
+        t_predict=t_predict, t_metric=t_metric, n=n, n_active=n_active,
+    )
 
 
 def run_full_naive(model, X, y, metric: ScoringFunction) -> tuple[float, dict]:

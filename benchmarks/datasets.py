@@ -1,13 +1,18 @@
 """Dataset loaders with on-disk caching under ``benchmarks/data/``. Four datasets,
 one per size regime, split evenly between regression and binary classification:
 
-  * breast_cancer (569 x 30,    binary)     -- small; full brute force runs, no estimation.
-  * california    (20640 x 8,   regression) -- medium; full brute force runs (slow but
-    tractable), no estimation.
-  * miniboone     (130064 x 50, binary)     -- large-ish; brute force is estimated. A
-    standard all-numerical particle-ID benchmark, filling the 100K-300K gap.
-  * yearmsd       (<=300000 x 90, regression) -- large-ish; brute force is estimated. The
+  * breast_cancer (569 x 30,    binary)     -- small; EFPI brute force + sklearn PDP
+    both always run in full, no estimation.
+  * california    (20640 x 8,   regression) -- medium; sklearn PDP always runs, but the
+    EFPI brute force is ~4.7h so it is estimated unless --run_slow_naive_approaches.
+  * miniboone     (130064 x 50, binary)     -- large-ish; EFPI brute force is always
+    estimated, sklearn PDP is skipped unless --run_slow_naive_approaches. A standard
+    all-numerical particle-ID benchmark, filling the 100K-300K gap.
+  * yearmsd       (<=300000 x 90, regression) -- large-ish; EFPI brute force is always
+    estimated, sklearn PDP is skipped unless --run_slow_naive_approaches. The
     all-numerical Million Song year-prediction task, capped to the 100K-300K tier.
+
+See ``REGISTRY`` below for the exact per-dataset ``(naive_efpi_mode, pdp_mode)``.
 
 Each loader returns ``(X, y, task)`` with ``X`` float64 ``(n, F)``, ``y`` 1-D, and
 ``task`` in {"regression", "binary"}.
@@ -127,13 +132,32 @@ def load_yearmsd(max_rows: int | None = 300_000):
     return X, y.astype(np.float64), "regression"
 
 
-# name -> (loader, tier); tier: "exact" => run full brute force, "estimate" => extrapolate
+# name -> (loader, naive_efpi_mode, pdp_mode)
+#
+# naive_efpi_mode (Table 1's brute-force baseline):
+#   "run"      -- always run the exact O(n^2) brute force (small enough).
+#   "slow"     -- run it only under --run_slow_naive_approaches (feasible but ~hours);
+#                 otherwise report the cost-counting lower-bound estimate.
+#   "estimate" -- never run (infeasible at this n); always report the estimate.
+#
+# pdp_mode (Table 3's scikit-learn brute-force full PDP):
+#   "run"      -- always run the real sklearn brute-force PDP (fast enough here).
+#   "slow"     -- run it only under --run_slow_naive_approaches; otherwise skip it
+#                 (v1/v2/woodelf are always measured regardless).
 REGISTRY = {
-    "breast_cancer": (load_breast_cancer, "exact"),
-    "california":    (load_california,    "exact"),
-    "miniboone":     (load_miniboone,     "estimate"),
-    "yearmsd":       (load_yearmsd,       "estimate"),
+    "breast_cancer": (load_breast_cancer, "run",      "run"),
+    "california":    (load_california,    "slow",     "run"),
+    "miniboone":     (load_miniboone,     "estimate", "slow"),
+    "yearmsd":       (load_yearmsd,       "estimate", "slow"),
 }
+
+
+def naive_efpi_mode(name: str) -> str:
+    return REGISTRY[name][1]
+
+
+def pdp_mode(name: str) -> str:
+    return REGISTRY[name][2]
 
 
 def load(name: str, **kwargs):

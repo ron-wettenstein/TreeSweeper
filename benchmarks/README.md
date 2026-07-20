@@ -20,11 +20,11 @@ california, miniboone, yearmsd) and reuses it for all three tables:
 |---|---|---|---|
 | 1. Exact EFPI | `fast` (v1) vs `path_sweep` (v2) vs brute-force naive | R2 (regression) / Accuracy (classification) | `results/table1_exact_efpi.csv` |
 | 2. Sampled FPI, 5 repeats | v1 vs v2 vs scikit-learn | F1 (classification) / Pearson correlation (regression) | `results/table2_fpi_repeats.csv` |
-| 3. Full PDP | v1 vs v2 vs scikit-learn (brute force) vs woodelf (regression only) | -- | `results/table3_full_pdp.csv` |
+| 3. Full PDP | v1 vs v2 vs scikit-learn (brute force, slow refs gated) vs woodelf (regression only) | -- | `results/table3_full_pdp.csv` |
 
 | Script | Output | Shows |
 |---|---|---|
-| `run_benchmarks.py`    | `results/table{1,2,3}_*.csv` | the three tables above |
+| `run_benchmarks.py`    | `results/table{1,2,3}_*.csv` (+ `table1b_efpi_estimation.csv`) | the three tables above, plus the EFPI-estimation detail behind Table 1 |
 | `run_ram_benchmarks.py`| `results/ram_table{1,2,3}_*.csv` | peak RAM of v1/v2 on the same three tasks (see below) |
 | `run_scaling.py`       | `results/scaling_depth.csv` | data for the depth figure (LightGBM, depths 3→30) |
 | `plot.py`              | `results/scaling_depth.png` | **Fig 1** speedup vs tree depth |
@@ -60,59 +60,63 @@ python -m benchmarks.run_ram_benchmarks --only breast_cancer california
 
 ## Datasets (one per size regime)
 
-| Name | Task | n | F | Brute force / brute-force PDP |
-|---|---|---|---|---|
-| `breast_cancer` | binary | 569 | 30 | **run in full** (no estimation) |
-| `california`    | regression | 20 640 | 8 | **run in full** (slow but tractable) |
-| `miniboone`     | binary | 130 064 | 50 | **estimated** |
-| `yearmsd`       | regression | ≤300 000 | 90 | **estimated** |
+| Name | Task | n | F | Naive EFPI (Table 1) | sklearn PDP (Table 3) |
+|---|---|---|---|---|---|
+| `breast_cancer` | binary | 569 | 30 | **always run** | **always run** |
+| `california`    | regression | 20 640 | 8 | estimated (real run only under `--run_slow_naive_approaches`) | **always run** |
+| `miniboone`     | binary | 130 064 | 50 | **estimated** (infeasible) | skipped (run only under `--run_slow_naive_approaches`) |
+| `yearmsd`       | regression | ≤300 000 | 90 | **estimated** (infeasible) | skipped (run only under `--run_slow_naive_approaches`) |
 
-`breast_cancer` and `california` run the exact-EFPI brute force and the full-PDP
-brute force for real; `miniboone`/`yearmsd` use cost-counting estimates for both (see
-below). `yearmsd`/`miniboone` are downloaded from OpenML/UCI on first use and cached
-under `data/`; `breast_cancer` and `california` ship with / are cached by scikit-learn,
-no separate download needed. Table 2's sklearn comparison (5-repeat
-`permutation_importance`) is always run for real, regardless of tier — it's
-`O(repeats × F)` predicts, not `O(n²)`.
+Our own engines (v1/v2) and woodelf are fast closed-form algorithms and are **always
+measured** on every dataset — only the brute-force *references* are gated. Three of
+those references are slow enough to sit behind `--run_slow_naive_approaches`
+(California's ~4.7h EFPI brute force, and the sklearn full-PDP brute force on
+miniboone + yearmsd); the flag turns on all three at once. `yearmsd`/`miniboone` are
+downloaded from OpenML/UCI on first use and cached under `data/`; `breast_cancer` and
+`california` ship with / are cached by scikit-learn, no separate download needed.
+Table 2's sklearn comparison (5-repeat `permutation_importance`) is always run for
+real — it's `O(repeats × F)` predicts, not `O(n²)`.
 
-Note: `california`'s exact-EFPI brute force is real but slow (~4.7h on a typical
-laptop, since it's `O(n²)`-shaped). `--estimate-naive-for california` forces Table 1
-to cost-count it instead of running it for real (see below), and `--naive-only` runs
-*just* that slow exact computation on its own, decoupled from everything else, for a
-dedicated one-off run.
+## Estimating the naive EFPI brute force at scale
 
-## Estimating the brute force at scale
-
-The exact EFPI brute force does exactly `n · F` full-model batch predictions plus
-`n · F` metric evaluations; scikit-learn's brute-force full PDP does one full-data
-predict per grid point (summed over every feature's distinct split thresholds). Both
-are `O(n²)`-shaped and become infeasible at scale (e.g. `yearmsd` at 300K rows). We
-therefore *measure* the per-unit cost (one full prediction + one metric call for
-EFPI; a handful of single-point PDP calls for PDP) and multiply by the exact
-operation count:
+The exact EFPI brute force does exactly `n · F_active` full-model batch predictions
+plus `n · F_active` metric evaluations (`F_active` = features that actually appear in
+a split). That's `O(n²)`-shaped and becomes infeasible at scale (e.g. `yearmsd` at
+300K rows). We therefore *measure* the per-unit cost (one full prediction + one metric
+call, best-of) and multiply by the exact operation count:
 
 ```
-naive_efpi_time  ≈  n · F · (t_predict + t_metric)
-sklearn_pdp_time ≈  t_per_point · sum(len(thresholds_f) for f in features)
+naive_efpi_time  ≈  n · F_active · (t_predict + t_metric)
 ```
 
-Only essential work is counted, so both are **lower-bound** estimates and the
-reported speedups are **conservative**. Estimated entries are marked in their
-`*_estimated` column. On `breast_cancer` / `california` the real thing is run
-instead, so those numbers (and the ~1e-14 agreement) are measured, not estimated.
+Only essential work is counted and `t_predict`/`t_metric` are best-of times, so this
+is a **lower-bound** estimate and the reported speedups are **conservative**. Estimated
+Table 1 rows are marked in their `naive_estimated` column; the full breakdown lives in
+a **companion Table 1b** (`table1b_efpi_estimation.csv`, kept separate so the main
+results table stays lean) with columns `n_active`, `t_predict`, `t_metric`,
+`est_naive_seconds`, `measured_naive_seconds`, and `naive_validation_ratio =
+measured/estimate ≥ 1`. The estimate is **validated** against the real brute force
+wherever it runs (breast_cancer always; california under
+`--run_slow_naive_approaches`), where fast and naive also agree to ~1e-14.
+
+scikit-learn's brute-force full PDP (one full-data predict per grid point) is no longer
+estimated: it is either run for real (small/medium datasets) or skipped entirely
+(miniboone/yearmsd, unless `--run_slow_naive_approaches`), in which case Table 3's
+`sklearn_*` columns are blank while v1/v2/woodelf are still measured.
 
 ## Run it
 
 ```bash
-# All 3 tables, all 4 datasets (triggers miniboone/yearmsd downloads)
+# All 3 tables, all 4 datasets (triggers miniboone/yearmsd downloads).
+# Fast: slow brute-force references are estimated (california EFPI) or skipped
+# (miniboone/yearmsd PDP).
 python -m benchmarks.run_benchmarks
 python -m benchmarks.run_benchmarks --only breast_cancer california     # skip the downloads
 python -m benchmarks.run_benchmarks --fresh                              # start the CSVs over
 
-# California's brute-force EFPI is real but slow (~4.7h) -- estimate it instead...
-python -m benchmarks.run_benchmarks --estimate-naive-for california
-# ...or run just that slow exact computation on its own, decoupled from everything else
-python -m benchmarks.run_benchmarks --only california --naive-only
+# Also run the 3 slow brute-force references (California's ~4.7h EFPI brute force,
+# miniboone + yearmsd sklearn PDP) -- validates the EFPI estimate against real time.
+python -m benchmarks.run_benchmarks --run_slow_naive_approaches
 
 # Depth figure (synthetic, LightGBM, depths 3→30)
 python -m benchmarks.run_scaling
