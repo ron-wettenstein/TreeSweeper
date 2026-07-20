@@ -14,14 +14,13 @@ across all three:
     own engines are fast closed-form algorithms and are always measured directly.
 
 Every dataset in ``benchmarks/datasets.py`` is run through all three tables. The
-"exact"-tier datasets (diabetes, california) are small enough that the brute-force
+"exact"-tier datasets (breast_cancer, california) are small enough that the brute-force
 EFPI oracle and scikit-learn's brute-force PDP are actually run; the "estimate"-tier
-datasets (miniboone, yearmsd, higgs) use cost-counting estimates for those two.
+datasets (miniboone, yearmsd) use cost-counting estimates for those two.
 
 Usage:
-    python -m benchmarks.run_benchmarks                     # all 5 datasets
-    python -m benchmarks.run_benchmarks --only diabetes california
-    python -m benchmarks.run_benchmarks --higgs-rows 2000000
+    python -m benchmarks.run_benchmarks                     # all 4 datasets
+    python -m benchmarks.run_benchmarks --only breast_cancer california
 """
 from __future__ import annotations
 
@@ -50,7 +49,7 @@ RESULTS.mkdir(exist_ok=True)
 # --------------------------------------------------------------------------- #
 # Table 1: exact EFPI
 # --------------------------------------------------------------------------- #
-def bench_exact_efpi(name, model, X, y, task, tier) -> dict:
+def bench_exact_efpi(name, model, X, y, task, tier, force_estimate_naive: bool = False) -> dict:
     metric = exact_efpi_metric(task)
 
     v1_seconds, v1_imp = time_fast(model, X, y, metric, approach="fast")
@@ -59,7 +58,7 @@ def bench_exact_efpi(name, model, X, y, task, tier) -> dict:
 
     est_naive = estimate_naive_seconds(model, X, y, metric)
     measured_naive, v1_err, v2_err = None, float("nan"), float("nan")
-    if tier == "exact":
+    if tier == "exact" and not force_estimate_naive:
         measured_naive, naive_imp = run_full_naive(model, X, y, metric)
         v1_err = max_abs_error(v1_imp, naive_imp)
         v2_err = max_abs_error(v2_imp, naive_imp)
@@ -208,9 +207,10 @@ def _print_table(title, rows, fields, formats):
 def _append_row_csv(path, row, fields):
     """Append one row, writing the header only if the file doesn't exist yet.
     Appending immediately (rather than batching all rows to write once at the very
-    end) means a crash/kill partway through a slow dataset (e.g. HIGGS) doesn't lose
-    already-computed rows from earlier datasets in this run -- and running separate
-    ``--only`` invocations across sessions naturally accumulates into the same CSV."""
+    end) means a crash/kill partway through a slow dataset (e.g. yearmsd/miniboone's
+    "estimate"-tier cost-counting passes) doesn't lose already-computed rows from
+    earlier datasets in this run -- and running separate ``--only`` invocations across
+    sessions naturally accumulates into the same CSV."""
     is_new = not path.exists()
     with open(path, "a", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
@@ -262,11 +262,19 @@ def main():
     p.add_argument("--only", nargs="*", help="explicit dataset names")
     p.add_argument("--trees", type=int, default=100)
     p.add_argument("--depth", type=int, default=6)
-    p.add_argument("--higgs-rows", type=int, default=None, help="cap HIGGS rows (default: full 11M)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--repeats", type=int, default=5, help="FPI repetitions for table 2")
     p.add_argument("--fresh", action="store_true",
                    help="start the 3 CSVs from scratch instead of appending to existing ones")
+    p.add_argument("--estimate-naive-for", nargs="*", default=[],
+                   help="dataset names whose Table 1 naive EFPI is cost-counting "
+                        "*estimated* instead of run exactly, even on an 'exact'-tier "
+                        "dataset (e.g. california, whose real brute force takes ~4.7h)")
+    p.add_argument("--naive-only", action="store_true",
+                   help="skip v1/v2/table2/table3 entirely; just run and print the "
+                        "exact brute-force naive EFPI (Table 1) for the requested "
+                        "dataset(s) -- for a dedicated slow run (e.g. california's "
+                        "~4.7h naive computation) decoupled from the rest")
     args = p.parse_args()
 
     names = args.only or list(datasets.REGISTRY)
@@ -274,6 +282,7 @@ def main():
         1: RESULTS / "table1_exact_efpi.csv",
         2: RESULTS / "table2_fpi_repeats.csv",
         3: RESULTS / "table3_full_pdp.csv",
+        "naive_only": RESULTS / "table1_naive_only.csv",
     }
     if args.fresh:
         for path in csv_paths.values():
@@ -284,14 +293,26 @@ def main():
 
     table1, table2, table3 = [], [], []
     for name in names:
-        load_kwargs = {"max_rows": args.higgs_rows} if name == "higgs" else {}
-        X, y, task = datasets.load(name, **load_kwargs)
+        X, y, task = datasets.load(name)
         tier = datasets.REGISTRY[name][1]
         X_df = to_feature_frame(X)
         print(f"=== {name} ({task}, n={X.shape[0]}, F={X.shape[1]}, tier={tier}) ===")
         model = train_xgb(X_df, y, task, n_estimators=args.trees, max_depth=args.depth)
 
-        row1 = bench_exact_efpi(name, model, X_df, y, task, tier)
+        if args.naive_only:
+            metric = exact_efpi_metric(task)
+            print(f"  running exact brute-force naive EFPI for {name} (this is the slow one)...")
+            naive_seconds, naive_imp = run_full_naive(model, X_df, y, metric)
+            row = dict(dataset=name, task=task, n=X_df.shape[0], n_features=X_df.shape[1],
+                       naive_seconds=naive_seconds)
+            print(f"  {name}: naive_seconds={naive_seconds:.3f}")
+            print(f"  importance: {naive_imp}")
+            _append_row_csv(csv_paths["naive_only"], row,
+                             ["dataset", "task", "n", "n_features", "naive_seconds"])
+            continue
+
+        row1 = bench_exact_efpi(name, model, X_df, y, task, tier,
+                                 force_estimate_naive=name in args.estimate_naive_for)
         table1.append(row1)
         _print_row(row1, T1_FIELDS, T1_FORMATS)
         _append_row_csv(csv_paths[1], row1, T1_FIELDS)
@@ -305,6 +326,10 @@ def main():
         table3.append(row3)
         _print_row(row3, T3_FIELDS, T3_FORMATS)
         _append_row_csv(csv_paths[3], row3, T3_FIELDS)
+
+    if args.naive_only:
+        print(f"\n  wrote {csv_paths['naive_only']}")
+        return
 
     _print_table("Table 1: Exact EFPI", table1, T1_FIELDS, T1_FORMATS)
     print(f"  wrote {csv_paths[1]}")

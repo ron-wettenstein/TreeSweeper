@@ -1,16 +1,13 @@
-"""Dataset loaders with on-disk caching under ``benchmarks/data/``. Five datasets,
-one per size regime:
+"""Dataset loaders with on-disk caching under ``benchmarks/data/``. Four datasets,
+one per size regime, split evenly between regression and binary classification:
 
-  * diabetes    (442 x 10,    regression) -- small; full brute force runs, no estimation.
-  * california  (20640 x 8,   regression) -- medium; full brute force runs (slow but
+  * breast_cancer (569 x 30,    binary)     -- small; full brute force runs, no estimation.
+  * california    (20640 x 8,   regression) -- medium; full brute force runs (slow but
     tractable), no estimation.
-  * miniboone   (130064 x 50, binary)     -- large-ish; brute force is estimated. A
+  * miniboone     (130064 x 50, binary)     -- large-ish; brute force is estimated. A
     standard all-numerical particle-ID benchmark, filling the 100K-300K gap.
-  * yearmsd     (<=300000 x 90, regression) -- large-ish; brute force is estimated. The
+  * yearmsd       (<=300000 x 90, regression) -- large-ish; brute force is estimated. The
     all-numerical Million Song year-prediction task, capped to the 100K-300K tier.
-  * higgs       (11M x 28,    binary)     -- very large; brute force is estimated. Also
-    the binary classifier used for the scikit-learn PDP / F1 comparison (Table 2),
-    where it is subsampled to keep the sklearn baseline tractable.
 
 Each loader returns ``(X, y, task)`` with ``X`` float64 ``(n, F)``, ``y`` 1-D, and
 ``task`` in {"regression", "binary"}.
@@ -70,10 +67,10 @@ def _download(url: str, dest: Path):
 # --------------------------------------------------------------------------- #
 # small / medium (full brute force runnable -> no estimation)
 # --------------------------------------------------------------------------- #
-def load_diabetes():
-    from sklearn.datasets import load_diabetes as _l
+def load_breast_cancer():
+    from sklearn.datasets import load_breast_cancer as _l
     d = _l()
-    return d.data.astype(np.float64), d.target.astype(np.float64), "regression"
+    return d.data.astype(np.float64), d.target.astype(np.int64), "binary"
 
 
 def load_california():
@@ -130,38 +127,12 @@ def load_yearmsd(max_rows: int | None = 300_000):
     return X, y.astype(np.float64), "regression"
 
 
-# --------------------------------------------------------------------------- #
-# very large (brute force estimated) -- also the binary classifier for Table 2
-# --------------------------------------------------------------------------- #
-def load_higgs(max_rows: int | None = None):
-    """HIGGS: up to 11,000,000 x 28, binary classification (col 0 is the label).
-    ~2.6 GB download. ``max_rows`` caps the read (used for the sklearn comparison)."""
-    key = f"higgs_{max_rows if max_rows else 'full'}"
-
-    def build():
-        import pandas as pd
-        zpath = _download(
-            "https://archive.ics.uci.edu/static/public/280/higgs.zip",
-            DATA_DIR / "higgs.zip",
-        )
-        with zipfile.ZipFile(zpath) as z:
-            gz = [n for n in z.namelist() if n.lower().endswith(".gz")][0]
-            with z.open(gz) as fh:
-                df = pd.read_csv(fh, header=None, compression="gzip", nrows=max_rows)
-        arr = df.to_numpy()
-        return arr[:, 1:], arr[:, 0]
-
-    X, y = _cache_npz(key, build)
-    return X, y.astype(np.int64), "binary"
-
-
 # name -> (loader, tier); tier: "exact" => run full brute force, "estimate" => extrapolate
 REGISTRY = {
-    "diabetes":   (load_diabetes,   "exact"),
-    "california": (load_california, "exact"),
-    "miniboone":  (load_miniboone,  "estimate"),
-    "yearmsd":    (load_yearmsd,    "estimate"),
-    "higgs":      (load_higgs,      "estimate"),
+    "breast_cancer": (load_breast_cancer, "exact"),
+    "california":    (load_california,    "exact"),
+    "miniboone":     (load_miniboone,     "estimate"),
+    "yearmsd":       (load_yearmsd,       "estimate"),
 }
 
 
