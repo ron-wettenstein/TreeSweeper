@@ -25,9 +25,38 @@ california, miniboone, yearmsd) and reuses it for all three tables:
 | Script | Output | Shows |
 |---|---|---|
 | `run_benchmarks.py`    | `results/table{1,2,3}_*.csv` | the three tables above |
+| `run_ram_benchmarks.py`| `results/ram_table{1,2,3}_*.csv` | peak RAM of v1/v2 on the same three tasks (see below) |
 | `run_scaling.py`       | `results/scaling_depth.csv` | data for the depth figure (LightGBM, depths 3→30) |
 | `plot.py`              | `results/scaling_depth.png` | **Fig 1** speedup vs tree depth |
 | `plot_convergence.py`  | `results/convergence_california_*.png` | **Fig 2** — sklearn's sampled FPI converges to our exact expectation (LightGBM, native float64 → exact agreement) |
+
+## Peak RAM (`run_ram_benchmarks.py`)
+
+Same three tasks, same four datasets, but measures **peak RAM of v1/v2 only** (no
+naive/sklearn/woodelf — this script is specifically about our own engines' memory
+footprint). Each `(dataset, table, approach)` combination runs in its own **fresh
+subprocess**: most of the interesting memory lives in C/C++ extensions (XGBoost,
+treelite GTIL, numba's JIT-compiled kernels), which `tracemalloc` can't see, and
+Python/Windows essentially never return freed memory to the OS, so measuring several
+tasks in one process would just see an ever-climbing peak dominated by whichever
+ran first. Reads the OS-tracked peak working-set size (`psutil`'s
+`memory_info().peak_wset` on Windows) right after each subprocess's one measured call.
+
+Two numbers per cell: `peak_mb` (total peak of that cold process: data load + model
+train + the one fastefpi call, including numba's one-time JIT compile for path_sweep
+on its first use) and `baseline_mb` (peak right after data load + model train, before
+touching fastefpi). `delta_mb = peak_mb - baseline_mb` approximates the call's own
+incremental contribution. Caveat: on small datasets, v2's `delta_mb` is dominated by
+numba's fixed ~40-50MB JIT-compile overhead rather than data-driven usage — this
+washes out as `n` grows (see `results/ram_table*.csv` for the california vs
+breast_cancer contrast). Table 2 (sampled FPI) uses noticeably more memory than
+Tables 1/3 for both engines — the `O(nTK)` dense per-feature matrix CLAUDE.md
+documents as that path's stated tradeoff shows up directly in these numbers.
+
+```bash
+python -m benchmarks.run_ram_benchmarks
+python -m benchmarks.run_ram_benchmarks --only breast_cancer california
+```
 
 ## Datasets (one per size regime)
 
