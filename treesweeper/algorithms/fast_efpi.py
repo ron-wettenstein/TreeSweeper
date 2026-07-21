@@ -11,8 +11,8 @@ from typing import Iterator, Optional
 
 import numpy as np
 
-from fastefpi.core.model_operations import SplitPrediction, SplitValuePredictor, gtil_predict
-from fastefpi.algorithms.base import EFPIAlgorithm
+from treesweeper.core.model_operations import SplitPrediction, SplitValuePredictor, gtil_predict
+from treesweeper.algorithms.base import EFPIAlgorithm
 
 
 class FastEFPIAlgorithm(EFPIAlgorithm):

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`fastefpi` computes **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** on XGBoost ensembles orders of magnitude faster than the naive approach (~100× vs exact brute force on a 100-tree depth-5 model over 3000 rows; ratio varies with hardware and tree shape). The algorithm spec and intuition live in `fast_fpi.txt` — read it before changing core logic.
+`treesweeper` computes **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** on XGBoost ensembles orders of magnitude faster than the naive approach (~100× vs exact brute force on a 100-tree depth-5 model over 3000 rows; ratio varies with hardware and tree shape). The algorithm spec and intuition live in `fast_fpi.txt` — read it before changing core logic.
 
 The public API is the single `FastEFPI(model, approach=...)` explainer (plus functional `permutation_importance` / `partial_dependence`) in `api.py`. It dispatches to one of two interchangeable engines: `"fast"` (treelite GTIL sweep, always available) and `"path_sweep"` (compiled per-row numba sweep, needs the `path-sweep` extra). `"auto"` (default) picks `"fast"` for small problems (`n < 2000` **and** `T < 300`, where a compile step would dominate) or when numba is missing (printing a one-time nudge), else `"path_sweep"`. The engine is resolved per call (so `"auto"` sees each call's `n` and can switch between engines as the data size changes); the model is parsed exactly once and every selected engine is constructed at most once per instance, all sharing that one `TreeEnsemble`, so one `FastEFPI` serves both tasks — and small and large calls — from one model parse.
 
@@ -20,9 +20,9 @@ python -m pytest tests/test_engines.py -q          # cross-engine parity (numba 
 python -m pytest -q -k efpi_exact                  # single test by name
 ```
 
-Packaging lives in `pyproject.toml` (setuptools backend, `name = "fastefpi"`). Core deps: `numpy`, `treelite` (4.x), `scikit-learn`, `xgboost`. Extras: `lightgbm` (LightGBM loading), `path-sweep` (`numba`, for the `path_sweep` engine), `test` (`pytest` + `lightgbm` + `numba`, i.e. every model family and every engine). The `[tool.pytest.ini_options]` table sets `pythonpath = [".", "tests"]` and `testpaths = ["tests"]`, so test files import `fastefpi` and the shared `test_correctness` fixtures with no per-file `sys.path` setup and no `__main__` runners — always invoke via `python -m pytest` from the repo root.
+Packaging lives in `pyproject.toml` (setuptools backend, `name = "treesweeper"`). Core deps: `numpy`, `treelite` (4.x), `scikit-learn`, `xgboost`. Extras: `lightgbm` (LightGBM loading), `path-sweep` (`numba`, for the `path_sweep` engine), `test` (`pytest` + `lightgbm` + `numba`, i.e. every model family and every engine). The `[tool.pytest.ini_options]` table sets `pythonpath = [".", "tests"]` and `testpaths = ["tests"]`, so test files import `treesweeper` and the shared `test_correctness` fixtures with no per-file `sys.path` setup and no `__main__` runners — always invoke via `python -m pytest` from the repo root.
 
-**Imports: always absolute (`from fastefpi.core.model_operations import ...`), never relative.** The optional-dependency engine must stay lazily imported — `api._construct` imports `path_sweep` only inside its branch, so `import fastefpi` works without numba. Don't add eager imports of it anywhere on the default path.
+**Imports: always absolute (`from treesweeper.core.model_operations import ...`), never relative.** The optional-dependency engine must stay lazily imported — `api._construct` imports `path_sweep` only inside its branch, so `import treesweeper` works without numba. Don't add eager imports of it anywhere on the default path.
 
 ## Core algorithm (the part that needs multiple files to understand)
 

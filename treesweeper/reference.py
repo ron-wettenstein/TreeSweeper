@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from fastefpi.core.model_operations import gtil_predict
-from fastefpi.core.result_types import to_prediction
-from fastefpi.model_io import load_model
-from fastefpi.scoring import ScoringFunction, prepare_labels
+from treesweeper.core.model_operations import gtil_predict
+from treesweeper.core.result_types import to_prediction
+from treesweeper.model_io import load_model
+from treesweeper.scoring import ScoringFunction, prepare_labels
 
 
 class NaiveReference:
@@ -74,7 +74,7 @@ class NaiveReference:
 
     def importance_sampled(self, X, y, metric: ScoringFunction, repetitions: int, rng) -> dict[int, float]:
         """Randomized FPI: shuffle the column and re-predict the full model.
-        Oracle for the sampled path. Matches ``fastefpi.core.efpi.efpi_sampled``
+        Oracle for the sampled path. Matches ``treesweeper.core.efpi.efpi_sampled``
         bit-for-bit under a shared seed (same feature order, same ``rng.permutation``
         draws)."""
         X = self.ensemble.prepare_input(X)

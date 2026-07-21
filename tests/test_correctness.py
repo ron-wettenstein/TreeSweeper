@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import xgboost as xgb
 
-from fastefpi import (
+from treesweeper import (
     AUCROC,
     Accuracy,
     F1,
@@ -28,7 +28,7 @@ from fastefpi import (
     R2,
     Recall,
 )
-from fastefpi.reference import SklearnReference  
+from treesweeper.reference import SklearnReference  
 
 ATOL = 1e-4
 RTOL = 1e-4
@@ -224,7 +224,7 @@ def test_sklearn_agreement_regression():
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("family", [_lightgbm_estimator, _hist_gradient_boosting_estimator], ids=["lgbm", "hist"])
 def test_le_models_use_le_operator(family):
-    from fastefpi import load_model
+    from treesweeper import load_model
 
     model, _, _ = _make_fitted_model(family, binary=False)
     assert load_model(model).comparison_op == "<="

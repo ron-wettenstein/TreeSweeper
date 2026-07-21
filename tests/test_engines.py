@@ -25,7 +25,7 @@ from test_correctness import (  # reuse the shared data/model makers and case ma
     _xgboost_estimator,
 )
 
-from fastefpi import (
+from treesweeper import (
     Accuracy,
     F1,
     FastEFPI,

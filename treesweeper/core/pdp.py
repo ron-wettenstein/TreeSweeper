@@ -1,7 +1,7 @@
 """Engine-agnostic partial-dependence (PDP) consumer.
 
 Streams ``algo.iter_split_predictions`` and averages each interval's predictions into a
-:class:`fastefpi.core.result_types.PDPResult` (NaN bin separated out for NaN-capable
+:class:`treesweeper.core.result_types.PDPResult` (NaN bin separated out for NaN-capable
 models). Shared by every algorithm; an engine may override with a faster specialization
 (PathSweep's fused kernel), keeping this as the reference and the fallback.
 """
@@ -11,7 +11,7 @@ from typing import Optional
 
 import numpy as np
 
-from fastefpi.core.result_types import PDPResult, to_prediction
+from treesweeper.core.result_types import PDPResult, to_prediction
 
 
 def pdp(algo, X: np.ndarray, features=None, centered: bool = True) -> dict[int, PDPResult]:

@@ -1,7 +1,7 @@
 """Three cross-dataset comparison tables, one XGBoost model per dataset shared
 across all three:
 
-  Table 1 -- Exact EFPI: fastefpi "fast" (v1) vs "path_sweep" (v2) vs brute-force
+  Table 1 -- Exact EFPI: treesweeper "fast" (v1) vs "path_sweep" (v2) vs brute-force
     naive, using R2 (regression) / Accuracy (classification). A companion Table 1b
     (``table1b_efpi_estimation.csv``) carries the detail behind each naive baseline --
     the per-unit costs and operation count that produce its lower-bound estimate, plus
@@ -50,7 +50,7 @@ from benchmarks.common import (
     run_full_naive, sampled_fpi_metric, sklearn_fpi_scoring, time_fast, time_pdp,
     to_feature_frame, train_xgb,
 )
-from fastefpi.reference import SklearnReference
+from treesweeper.reference import SklearnReference
 
 RESULTS = Path(__file__).resolve().parent / "results"
 RESULTS.mkdir(exist_ok=True)

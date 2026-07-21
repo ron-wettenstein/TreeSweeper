@@ -3,7 +3,7 @@ requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fastefpi"
+name = "treesweeper"
 version = "0.1.0"
 description = "Fast expected feature permutation importance (EFPI) and partial dependence plots (PDP) on gradient-boosted tree ensembles."
 requires-python = ">=3.10"
@@ -23,11 +23,14 @@ lightgbm = ["lightgbm"]                          # LightGBM model loading
 path-sweep = ["numba"]                           # approach="path_sweep": compiled per-row sweep
 test = ["pytest", "lightgbm", "numba"]           # full test suite (every model family + every engine)
 
+[project.urls]
+Repository = "https://github.com/ron-wettenstein/TreeSweeper"
+
 [tool.setuptools.packages.find]
-include = ["fastefpi*"]                  # ships fastefpi and its subpackages (core, algorithms); excludes tests/ and benchmarks/
+include = ["treesweeper*"]                  # ships treesweeper and its subpackages (core, algorithms); excludes tests/ and benchmarks/
 
 [tool.pytest.ini_options]
-# Repo root (for `import fastefpi` without an install) and tests/ (for the shared
+# Repo root (for `import treesweeper` without an install) and tests/ (for the shared
 # `test_correctness` fixtures reused across test modules) on sys.path, so test
 # files need no per-file sys.path setup. Always invoke via `python -m pytest`.
 pythonpath = [".", "tests"]

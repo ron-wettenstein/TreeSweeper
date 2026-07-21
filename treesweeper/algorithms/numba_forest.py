@@ -35,9 +35,9 @@ from typing import Iterator, Optional
 import numpy as np
 from numba import njit
 
-from fastefpi.core.model_operations import TreeEnsemble
-from fastefpi.core.result_types import interval_counts
-from fastefpi.scoring import MAE, MSE, Accuracy, LogLoss, R2, Recall, ScoringFunction
+from treesweeper.core.model_operations import TreeEnsemble
+from treesweeper.core.result_types import interval_counts
+from treesweeper.scoring import MAE, MSE, Accuracy, LogLoss, R2, Recall, ScoringFunction
 
 # fused-kernel consumer modes
 MODE_EFPI = 1    # per-row weighted loss over bins -> per-feature expected-loss sums

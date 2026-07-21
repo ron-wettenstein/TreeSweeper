@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastefpi import FastEFPI, R2
+from treesweeper import FastEFPI, R2
 from benchmarks import datasets
 from benchmarks.common import machine_spec, train_lgb
 
@@ -76,7 +76,7 @@ def main():
             label="sklearn single-repeat estimate")
     ax.plot(reps, running_mean, "-", color="C0", lw=1.8,
             label="sklearn running mean (k repeats)")
-    ax.axhline(exact, ls=":", color="C3", lw=2, label="fastefpi exact expectation")
+    ax.axhline(exact, ls=":", color="C3", lw=2, label="treesweeper exact expectation")
 
     ax.set_xlabel("permutation repeats (k)")
     ax.set_ylabel(f"permutation importance (R² drop) — {args.feature}")

@@ -43,9 +43,9 @@ ran first. Reads the OS-tracked peak working-set size (`psutil`'s
 `memory_info().peak_wset` on Windows) right after each subprocess's one measured call.
 
 Two numbers per cell: `peak_mb` (total peak of that cold process: data load + model
-train + the one fastefpi call, including numba's one-time JIT compile for path_sweep
+train + the one treesweeper call, including numba's one-time JIT compile for path_sweep
 on its first use) and `baseline_mb` (peak right after data load + model train, before
-touching fastefpi). `delta_mb = peak_mb - baseline_mb` approximates the call's own
+touching treesweeper). `delta_mb = peak_mb - baseline_mb` approximates the call's own
 incremental contribution. Caveat: on small datasets, v2's `delta_mb` is dominated by
 numba's fixed ~40-50MB JIT-compile overhead rather than data-driven usage — this
 washes out as `n` grows (see `results/ram_table*.csv` for the california vs

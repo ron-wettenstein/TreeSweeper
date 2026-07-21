@@ -15,9 +15,9 @@ never return freed memory to the OS, so measuring a second task in the same proc
 would see a peak inflated by the first task, not its own.
 
 Two numbers per (dataset, table, approach): ``peak_mb`` (the process's total peak --
-data load + model train + the one fastefpi call, including numba's one-time JIT
+data load + model train + the one treesweeper call, including numba's one-time JIT
 compile for path_sweep on its first use) and ``baseline_mb`` (peak right after data
-load + model train, before touching fastefpi at all). ``delta_mb = peak - baseline``
+load + model train, before touching treesweeper at all). ``delta_mb = peak - baseline``
 approximates the engine call's own incremental contribution.
 
 Usage:
@@ -63,7 +63,7 @@ def _peak_mb(proc) -> float:
 def _measure_worker(dataset_name, table_id, approach, trees, depth, seed, repeats, queue):
     try:
         import psutil
-        from fastefpi import FastEFPI
+        from treesweeper import FastEFPI
 
         proc = psutil.Process(os.getpid())
         X, y, task = datasets.load(dataset_name)
@@ -188,8 +188,8 @@ def main():
 
     print(f"machine: {machine_spec()}")
     print(f"model: XGBoost, {args.trees} trees, depth {args.depth}")
-    print("peak_mb = OS peak RSS at that point (data load + model train + fastefpi call, "
-          "cold process); delta_mb = peak_mb - baseline_mb (the fastefpi call's own contribution)\n")
+    print("peak_mb = OS peak RSS at that point (data load + model train + treesweeper call, "
+          "cold process); delta_mb = peak_mb - baseline_mb (the treesweeper call's own contribution)\n")
 
     tables = {table_id: [] for table_id in args.tables}
     for name in names:

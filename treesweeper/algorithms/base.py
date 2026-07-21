@@ -4,7 +4,7 @@ Every engine is piecewise-constant in a single feature, so it can enumerate, per
 the full-model prediction on each of that feature's constant intervals. An engine only
 has to provide that stream (:meth:`iter_split_predictions`) and a margin predictor
 (:meth:`predict_margin`); PDP and both EFPI paths then come from the engine-agnostic
-consumers in :mod:`fastefpi.core`. This keeps the algorithms free of scoring logic and
+consumers in :mod:`treesweeper.core`. This keeps the algorithms free of scoring logic and
 guarantees they agree with each other (and with ``NaiveReference``) by construction.
 
 An engine overrides :meth:`permutation_importance` / :meth:`pdp` / :meth:`matrix_per_feature`
@@ -18,12 +18,12 @@ from typing import Iterator, Optional
 
 import numpy as np
 
-from fastefpi.core import efpi as _efpi_consumers
-from fastefpi.core import pdp as _pdp_consumers
-from fastefpi.core.model_operations import SplitPrediction, TreeEnsemble
-from fastefpi.core.result_types import to_prediction
-from fastefpi.model_io import load_model
-from fastefpi.scoring import LogLoss, MSE, ScoringFunction, prepare_labels
+from treesweeper.core import efpi as _efpi_consumers
+from treesweeper.core import pdp as _pdp_consumers
+from treesweeper.core.model_operations import SplitPrediction, TreeEnsemble
+from treesweeper.core.result_types import to_prediction
+from treesweeper.model_io import load_model
+from treesweeper.scoring import LogLoss, MSE, ScoringFunction, prepare_labels
 
 
 class EFPIAlgorithm(ABC):
@@ -75,7 +75,7 @@ class EFPIAlgorithm(ABC):
         """Stack the stream into ``(feature, thresholds[s], predictions[n, s+2])`` per
         feature: columns ``0..s`` are the finite intervals, column ``s+1`` the NaN bin
         (present only when the model supports NaN). Aligns 1:1 with
-        :func:`fastefpi.core.result_types.bin_ids`. Engines with a native dense sweep
+        :func:`treesweeper.core.result_types.bin_ids`. Engines with a native dense sweep
         override this; the default builds it from :meth:`iter_split_predictions`."""
         current_feature: Optional[int] = None
         interval_preds: list[np.ndarray] = []

@@ -59,11 +59,11 @@ from typing import Iterator, Optional
 import numpy as np
 from numba import njit
 
-from fastefpi.core.model_operations import SplitPrediction
-from fastefpi.core.result_types import PDPResult, to_prediction
-from fastefpi.scoring import R2, Recall, ScoringFunction
-from fastefpi.algorithms.base import EFPIAlgorithm
-from fastefpi.algorithms.numba_forest import (
+from treesweeper.core.model_operations import SplitPrediction
+from treesweeper.core.result_types import PDPResult, to_prediction
+from treesweeper.scoring import R2, Recall, ScoringFunction
+from treesweeper.algorithms.base import EFPIAlgorithm
+from treesweeper.algorithms.numba_forest import (
     MODE_EFPI,
     NumbaEngineBase,
     _fused_loss_spec,

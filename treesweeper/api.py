@@ -24,9 +24,9 @@ from typing import Optional
 
 import numpy as np
 
-from fastefpi.core.result_types import PDPResult
-from fastefpi.model_io import load_model
-from fastefpi.scoring import ScoringFunction
+from treesweeper.core.result_types import PDPResult
+from treesweeper.model_io import load_model
+from treesweeper.scoring import ScoringFunction
 
 # Below these, the GTIL engine finishes fast enough that the compiled engine's one-time
 # build/compile cost would dominate -- so "auto" stays on "fast".
@@ -38,12 +38,12 @@ _VALID_APPROACHES = ("auto", "fast", "path_sweep")
 # Printed once per process when "auto" wanted the compiled engine but numba is missing.
 _NUMBA_HINT = r"""
 +------------------------------------------------------------------------+
-| fastefpi: using the FastEFPI (GTIL) engine because numba is not         |
+| treesweeper: using the FastEFPI (GTIL) engine because numba is not         |
 | installed. For ~10x faster importance/PDP on large problems, install    |
 | numba and the compiled path-sweep engine will be selected automatically |
 | (or pass approach="path_sweep"):                                        |
 |                                                                         |
-|     pip install "fastefpi[path-sweep]"        # or: pip install numba    |
+|     pip install "treesweeper[path-sweep]"        # or: pip install numba    |
 |                                                                         |
 | Note: the compiled engine has a one-time ~8s first-run compile, cached  |
 | on disk afterwards.                                                     |
@@ -76,7 +76,7 @@ def _select_approach(approach: str, ensemble, n_rows: int) -> str:
         if not _numba_available():
             raise ImportError(
                 "approach='path_sweep' needs numba. Install it with "
-                "`pip install \"fastefpi[path-sweep]\"` (or `pip install numba`)."
+                "`pip install \"treesweeper[path-sweep]\"` (or `pip install numba`)."
             )
         return "path_sweep"
     if approach == "fast":
@@ -96,11 +96,11 @@ def _construct(approach_name: str, ensemble):
     """Build the concrete algorithm for a resolved engine name (lazy imports so the base
     install never needs numba)."""
     if approach_name == "fast":
-        from fastefpi.algorithms.fast_efpi import FastEFPIAlgorithm
+        from treesweeper.algorithms.fast_efpi import FastEFPIAlgorithm
 
         return FastEFPIAlgorithm(ensemble)
     if approach_name == "path_sweep":
-        from fastefpi.algorithms.path_sweep import PathSweepAlgorithm
+        from treesweeper.algorithms.path_sweep import PathSweepAlgorithm
 
         return PathSweepAlgorithm(ensemble)
     raise ValueError(f"Unknown engine {approach_name!r}.")  # unreachable via _select_approach

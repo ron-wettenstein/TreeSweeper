@@ -1,6 +1,6 @@
 """Engine-agnostic expected-feature-permutation-importance (EFPI) consumers.
 
-Both functions take an ``algo`` -- any :class:`fastefpi.algorithms.base.EFPIAlgorithm`
+Both functions take an ``algo`` -- any :class:`treesweeper.algorithms.base.EFPIAlgorithm`
 -- and read its split-prediction stream; they contain no engine-specific logic, so
 every algorithm shares one exact path and one sampled path (and stays bit-for-bit with
 the others under a shared seed). An engine may still *override* these on its own class
@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from fastefpi.scoring import ScoringFunction
-from fastefpi.core.result_types import bin_ids, interval_counts, to_prediction
+from treesweeper.scoring import ScoringFunction
+from treesweeper.core.result_types import bin_ids, interval_counts, to_prediction
 
 
 def efpi_exact(algo, X: np.ndarray, y: np.ndarray, metric: ScoringFunction) -> dict[int, float]:

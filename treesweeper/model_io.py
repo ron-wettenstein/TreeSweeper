@@ -17,7 +17,7 @@ import numpy as np
 import treelite
 from treelite import frontend
 
-from fastefpi.core.model_operations import Tree, TreeEnsemble
+from treesweeper.core.model_operations import Tree, TreeEnsemble
 
 
 def _to_treelite(model) -> treelite.Model:

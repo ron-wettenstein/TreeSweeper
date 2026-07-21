@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 import xgboost as xgb
 
-import fastefpi.api as api
-from fastefpi import FastEFPI, MSE, R2, partial_dependence, permutation_importance
+import treesweeper.api as api
+from treesweeper import FastEFPI, MSE, R2, partial_dependence, permutation_importance
 
 _HAS_NUMBA = importlib.util.find_spec("numba") is not None
 

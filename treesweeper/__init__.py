@@ -1,21 +1,21 @@
-"""fastefpi -- fast expected feature permutation importance and PDP for tree ensembles.
+"""treesweeper -- fast expected feature permutation importance and PDP for tree ensembles.
 
 Supports XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest /
 ExtraTrees; numerical features, regression and binary classification.
 
 The single entry point is :class:`FastEFPI` (or the functional :func:`permutation_importance`
 / :func:`partial_dependence`), which dispatches to one of three interchangeable engines via
-its ``approach`` argument -- see :mod:`fastefpi.api`.
+its ``approach`` argument -- see :mod:`treesweeper.api`.
 """
-from fastefpi.api import (
+from treesweeper.api import (
     FastEFPI,
     partial_dependence,
     permutation_importance,
 )
-from fastefpi.core.result_types import PDPResult
-from fastefpi.model_io import load_model
-from fastefpi.reference import NaiveReference, SklearnReference
-from fastefpi.scoring import (
+from treesweeper.core.result_types import PDPResult
+from treesweeper.model_io import load_model
+from treesweeper.reference import NaiveReference, SklearnReference
+from treesweeper.scoring import (
     AUCROC,
     Accuracy,
     Correlation,

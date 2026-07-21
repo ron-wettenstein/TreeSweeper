@@ -26,10 +26,10 @@ from typing import Callable, NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
-from fastefpi import (
+from treesweeper import (
     MSE, Accuracy, Correlation, F1, FastEFPI, LogLoss, NaiveReference, R2,
 )
-from fastefpi.scoring import ScoringFunction
+from treesweeper.scoring import ScoringFunction
 
 
 def best_of(fn: Callable[[], object], repeats: int = 1) -> float:
@@ -49,7 +49,7 @@ def machine_spec() -> str:
 def train_xgb(X, y, task: str, n_estimators: int, max_depth: int, seed: int = 0):
     import xgboost as xgb
 
-    # n_jobs=1 (not -1): XGBoost's n_jobs also controls predict, and every fastefpi
+    # n_jobs=1 (not -1): XGBoost's n_jobs also controls predict, and every treesweeper
     # engine (GTIL, numba path_sweep) predicts single-threaded, so multi-threaded
     # XGBoost/sklearn predicts would be an apples-to-oranges speed comparison.
     common = dict(n_estimators=n_estimators, max_depth=max_depth,
@@ -113,7 +113,7 @@ def to_feature_frame(X: np.ndarray) -> pd.DataFrame:
     """Wrap ``X`` as a DataFrame with columns ``f0..f{F-1}`` -- XGBoost's own default
     feature-naming convention, so a DataFrame-trained model dumps identical
     split-feature ids as an ndarray-trained one. This lets one XGBoost model (trained
-    here) serve fastefpi, scikit-learn, *and* woodelf (which keys its threshold grid
+    here) serve treesweeper, scikit-learn, *and* woodelf (which keys its threshold grid
     off ``data.columns``) without training three separate copies."""
     return pd.DataFrame(np.asarray(X), columns=[f"f{i}" for i in range(X.shape[1])])
 

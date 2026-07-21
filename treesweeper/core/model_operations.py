@@ -425,7 +425,7 @@ class SplitValuePredictor:
         in global sorted order, nested f-splits are handled correctly.
 
     Per-feature stacking of this stream into a dense matrix lives on
-    :meth:`fastefpi.algorithms.base.EFPIAlgorithm.matrix_per_feature`.
+    :meth:`treesweeper.algorithms.base.EFPIAlgorithm.matrix_per_feature`.
     """
 
     def __init__(self, ensemble: TreeEnsemble):
