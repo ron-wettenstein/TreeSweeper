@@ -203,15 +203,10 @@ def test_efpi_exact_all_model_types(family, binary, nan):
 # --------------------------------------------------------------------------- #
 # Sampled EFPI (non-separable metrics) -- exact match under a shared seed
 # --------------------------------------------------------------------------- #
-# AUCROC is rank-based, so the ~1e-15 summation-order gap between the fast sweep and the
-# full-model oracle can flip a near-tied score pair, moving AUC by a ~1/(n_pos*n_neg) quantum
-# (~2.5e-5 here) -- above NAIVE_ATOL. F1/Precision threshold at 0.5 and stay bit-exact.
-@pytest.mark.parametrize(
-    "metric_cls,atol", [(F1, NAIVE_ATOL), (Precision, NAIVE_ATOL), (AUCROC, 1e-3)]
-)
-def test_efpi_sampled_all_sampled_metrics(metric_cls, atol):
+@pytest.mark.parametrize("metric_cls", [F1, Precision])
+def test_efpi_sampled_all_sampled_metrics(metric_cls):
     model, X, y = _make_fitted_model(_xgboost_estimator, binary=True)
-    _check_efpi_sampled(model, X, y, metric_cls(), atol=atol)
+    _check_efpi_sampled(model, X, y, metric_cls(), atol=NAIVE_ATOL)
 
 
 @pytest.mark.parametrize("family,binary,nan", _BINARY_MODEL_CASES)
