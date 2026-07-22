@@ -2,11 +2,10 @@
 engine, on california + miniboone.
 
   * datasets: california (regression), miniboone (binary).
-  * engines:
-      - v2 / "path_sweep" (compiled per-row sweep): depths {6, 9, 12, 15, 20, 30}.
-      - v1 / "fast" (GTIL sweep):                    depths {6, 9, 12, 15} only
-        (it scales much worse with depth, so the deeper points are skipped and left
-        as NaN in the table).
+  * engines:  both measured at every depth {3, 6, 9, 12, 15, 20, 30}.
+      - v1 / "fast" (GTIL sweep): scales much worse with depth, so its deep points
+        (esp. miniboone d20/d30) are the slow part of the run -- but they are measured.
+      - v2 / "path_sweep" (compiled per-row sweep).
   * models:   LightGBM, 10 trees, leaf budget tied to the depth ("any # leaves":
       num_leaves = 2**depth - 1), so trees grow as complex as the depth (and the
       data) allow.
@@ -18,13 +17,14 @@ Output:
   * ``results/depth_runtime.csv``       -- tidy, one row per dataset x engine x depth
     (read by ``plot.py``);
   * ``results/depth_runtime_table.csv`` -- the table printed to the console, columns
-    ``dataset, v1/v2, 6, 9, 12, 15, 20, 30`` (v1's 20 & 30 cells are NaN).
+    ``dataset, v1/v2, 3, 6, 9, 12, 15, 20, 30``. (A depth is only NaN if you restrict
+    an engine's depths via the flags below.)
 
 Everything is printed to the screen as it runs (flushed per line).
 
 Usage:
     python -m benchmarks.run_scaling
-    python -m benchmarks.run_scaling --only california --v2-depths 6 9 12
+    python -m benchmarks.run_scaling --only california --v1-depths 3 6 9
 """
 from __future__ import annotations
 
@@ -46,9 +46,10 @@ RESULTS = Path(__file__).resolve().parent / "results"
 RESULTS.mkdir(exist_ok=True)
 
 DATASET_NAMES = ["california", "miniboone"]
-# engine key/label, approach string, default depths. v1 stops at 15 on purpose.
-DEFAULT_V2_DEPTHS = [6, 9, 12, 15, 20, 30]
-DEFAULT_V1_DEPTHS = [6, 9, 12, 15]
+# Both engines are measured over the full depth grid (v1 included at every depth).
+DEFAULT_DEPTHS = [3, 6, 9, 12, 15, 20, 30]
+DEFAULT_V2_DEPTHS = DEFAULT_DEPTHS
+DEFAULT_V1_DEPTHS = DEFAULT_DEPTHS
 
 
 def _mean_leaves(model) -> float:
@@ -107,7 +108,7 @@ def _results_table(results, dataset_names, engines, all_depths):
 
 def _print_table(header, rows):
     widths = [max(12, len(header[0]))] + [10] * (len(header) - 1)
-    print("\nDepth experiment: EFPI runtime (seconds); v1 20/30 = NaN", flush=True)
+    print("\nDepth experiment: EFPI runtime (seconds)", flush=True)
     line = "".join(f"{str(c):>{w}s}" for c, w in zip(header, widths))
     print(line, flush=True)
     print("-" * len(line), flush=True)

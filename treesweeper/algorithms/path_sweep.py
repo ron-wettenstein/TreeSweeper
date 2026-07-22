@@ -1,53 +1,48 @@
 """Per-row path sweep: the telescoping threshold sweep run independently per row,
-compiled with numba. Complexity O(n*T*D^2) time for the benign case (see below)
-with O(T*D + F + max_s) working memory -- scratch is per row and reused, never
-per (row, tree, feature).
+compiled with numba. O(n*T*D^2) time in the benign case, O(T*D + F + max_s)
+working memory -- scratch is per row and reused, never per (row, tree, feature).
 
 Idea (per-row version of the GTIL sweep)
 ----------------------------------------
 The global sweep predicts, per distinct threshold ``th`` of feature ``f``, the
-sub-trees of every ``f``-node at ``th``. For one row most of those predictions are
-zero: the sub-tree of node ``v`` contributes only if the row actually reaches
-``v``. And the rows that reach ``v`` when ``f`` sits just below ``th`` are exactly
-the rows whose *current prediction path* (with ``f`` pinned to the current
-interval) passes through ``v`` -- both probe values route identically at every
-other ``f``-split, so reaching ``v`` is decided by the current path alone.
+sub-tree of every ``f``-node at ``th``. For one row most of those are zero: node
+``v``'s sub-tree contributes only if the row reaches ``v``, and the rows reaching
+``v`` when ``f`` sits just below ``th`` are exactly those whose *current
+prediction path* (``f`` pinned to the current interval) passes through ``v`` --
+both probe values route identically at every other ``f``-split, so the current
+path alone decides it.
 
 So instead of building sub-tree ensembles and predicting them on everyone, each
-row maintains its own prediction path while ``f``'s value sweeps left to right
-(:func:`_sweep_feature`, one (row, feature) group of incident pairs per call --
-a plain ``@njit`` function so the per-call overhead amortizes over the group's
-pair sweeps, unlike an ``inline="always"`` helper per pair which measurably
-slows the hot loop):
+row sweeps ``f`` left to right maintaining its own path (:func:`_sweep_feature`,
+one (row, feature) group of incident pairs per call -- a plain ``@njit`` so
+per-call overhead amortizes over the group, unlike an ``inline="always"`` helper
+per pair which measurably slows the hot loop):
 
-  1. descend once with ``f`` in the leftmost interval (every ``f``-split routes
-     left), stashing each ``f``-node encountered on the path -- the *pending
-     flips*, each tagged with its threshold bin. This stack is the O(1)
-     "which sub-trees participate in my path" lookup;
-  2. the next prediction change happens at the smallest pending bin ``j``: the
-     path below that node is replaced by re-descending from its right child
-     (that re-descent *is* the sub-tree prediction, O(D) instead of a model
-     evaluation over all rows). Deeper pending flips left the path, so they are
-     dropped; new ``f``-nodes met on the way down (still routing left) become
-     pending. The leaf delta lands in interval column ``j + 1``;
-  3. repeat until no flips are pending. Each node enters the path at most once
-     per sweep (the value only grows), so a sweep costs O((P + 1) * D) with
-     ``P`` = number of prediction changes -- O(D^2) per (row, tree) in the
-     benign case, never worse than O(K * D).
+  1. descend once with ``f`` leftmost (every ``f``-split routes left), stashing
+     each ``f``-node on the path -- the *pending flips*, tagged with threshold
+     bin. This stack is the O(1) "which sub-trees are on my path" lookup;
+  2. the next change is at the smallest pending bin ``j``: replace the path below
+     that node by re-descending from its right child (that re-descent *is* the
+     sub-tree prediction, O(D) not a full-model eval). Deeper pending flips left
+     the path and are dropped; new ``f``-nodes met on the way down (still routing
+     left) become pending. The leaf delta lands in interval column ``j + 1``;
+  3. repeat until no flips pend. Each node enters the path at most once per sweep
+     (the value only grows), so a sweep costs O((P + 1) * D), ``P`` = number of
+     changes -- O(D^2) per (row, tree) in the benign case, never worse than
+     O(K * D).
 
-Only (row, tree) pairs whose *actual* prediction path contains an ``f``-node can
-change, and both kernels find them row by row -- there is no materialized
-incidence list:
+Only (row, tree) pairs whose *actual* path contains an ``f``-node can change, and
+both kernels find them row by row -- no materialized incidence list:
 
-  * :func:`path_sweep_fused_kernel` (exact EFPI / PDP): per row, one descent of
-    the whole forest collects the path incidences of *all* features into O(T*D)
-    scratch, a per-row counting sort groups them by feature, and each incident
-    feature's sweep is consumed in place (loss / link evaluated only where the
-    margin changes; see :mod:`numba_forest`). Rows that never meet a feature
-    contribute their full-model term, added once by the driver.
+  * :func:`path_sweep_fused_kernel` (exact EFPI / PDP): per row, one forest
+    descent collects all features' path incidences into O(T*D) scratch, a per-row
+    counting sort groups them by feature, and each sweep is consumed in place
+    (loss / link evaluated only where the margin changes; see :mod:`numba_forest`).
+    Rows that never meet a feature contribute their full-model term, added once
+    by the driver.
   * :func:`path_sweep_matrix_kernel` (dense per-feature matrices for the sampled
     and custom-metric paths): per (row, selected feature), one descent restricted
-    to the trees that split on the feature (static ``feature_trees`` mask).
+    to the trees splitting on the feature (static ``feature_trees`` mask).
 
 The NaN bin is one extra default-direction descent per incident pair.
 Single-threaded by design (see :mod:`numba_forest`).
