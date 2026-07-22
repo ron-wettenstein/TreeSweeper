@@ -27,8 +27,7 @@ california, miniboone, yearmsd) and reuses it for all three tables:
 |---|---|---|
 | `run_benchmarks.py`    | `results/table{1,2,3}_*.csv` (+ `table1b_efpi_estimation.csv`) | the three tables above, plus the EFPI-estimation detail behind Table 1 |
 | `run_ram_benchmarks.py`| `results/ram_table{1,2,3}_*.csv` | peak RAM of v1/v2 on the same three tasks (see below) |
-| `run_scaling.py`       | `results/depth_runtime.csv` (+ `depth_runtime_table.csv`) | data for the depth figure — v2 EFPI runtime vs depth on california + miniboone, two LightGBM leaf-budget regimes (LightGBM, 10 trees, depths 6→20) |
-| `plot.py`              | `results/depth_runtime.png` | **Fig 1** v2 EFPI runtime vs tree depth (one panel per dataset, one line per leaf budget) |
+| `run_depth_scaling.py` | `results/depth_runtime.csv` (+ `depth_runtime_table.csv`) | depth experiment — v1 "fast" and v2 "path_sweep" EFPI runtime vs tree depth on california + miniboone (LightGBM, 10 trees, depths 3→30) |
 | `plot_convergence.py`  | `results/convergence_california_*.png` | **Fig 2** — sklearn's sampled FPI converges to our exact expectation (LightGBM, native float64 → exact agreement) |
 
 ## Peak RAM (`run_ram_benchmarks.py`)
@@ -119,9 +118,8 @@ python -m benchmarks.run_benchmarks --fresh                              # start
 # miniboone + yearmsd sklearn PDP) -- validates the EFPI estimate against real time.
 python -m benchmarks.run_benchmarks --run_slow_naive_approaches
 
-# Depth figure (v2 EFPI runtime vs depth; california + miniboone, LightGBM, 10 trees)
-python -m benchmarks.run_scaling
-python -m benchmarks.plot
+# Depth experiment (v1 & v2 EFPI runtime vs depth; california + miniboone, LightGBM, 10 trees)
+python -m benchmarks.run_depth_scaling
 
 # Convergence figure (sampled FPI -> exact expectation, California / AveRooms)
 python -m benchmarks.plot_convergence

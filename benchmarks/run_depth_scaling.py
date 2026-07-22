@@ -14,8 +14,7 @@ Runtime is a single measured ``permutation_importance`` call (warmed up first), 
 R2 (regression) / Accuracy (classification) as the metric.
 
 Output:
-  * ``results/depth_runtime.csv``       -- tidy, one row per dataset x engine x depth
-    (read by ``plot.py``);
+  * ``results/depth_runtime.csv``       -- tidy, one row per dataset x engine x depth;
   * ``results/depth_runtime_table.csv`` -- the table printed to the console, columns
     ``dataset, v1/v2, 3, 6, 9, 12, 15, 20, 30``. (A depth is only NaN if you restrict
     an engine's depths via the flags below.)
@@ -23,8 +22,8 @@ Output:
 Everything is printed to the screen as it runs (flushed per line).
 
 Usage:
-    python -m benchmarks.run_scaling
-    python -m benchmarks.run_scaling --only california --v1-depths 3 6 9
+    python -m benchmarks.run_depth_scaling
+    python -m benchmarks.run_depth_scaling --only california --v1-depths 3 6 9
 """
 from __future__ import annotations
 
@@ -137,7 +136,7 @@ def main():
 
     results, tidy_rows, all_depths = run_experiment(dataset_names, engines, args.trees, args.seed)
 
-    # tidy CSV (one row per dataset x engine x depth) -- what plot.py reads
+    # tidy CSV (one row per dataset x engine x depth)
     tidy_fields = ["dataset", "task", "engine", "approach", "depth", "n_trees", "n",
                    "n_features", "mean_leaves", "seconds"]
     tidy_path = RESULTS / "depth_runtime.csv"
