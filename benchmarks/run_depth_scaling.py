@@ -15,9 +15,11 @@ R2 (regression) / Accuracy (classification) as the metric.
 
 Output:
   * ``results/depth_runtime.csv``       -- tidy, one row per dataset x engine x depth;
-  * ``results/depth_runtime_table.csv`` -- the table printed to the console, columns
-    ``dataset, v1/v2, 3, 6, 9, 12, 15, 20, 30``. (A depth is only NaN if you restrict
-    an engine's depths via the flags below.)
+  * ``results/depth_runtime_table.csv`` -- the runtime table printed to the console,
+    columns ``dataset, v1/v2, 3, 6, 9, 12, 15, 20, 30``. (A depth is only NaN if you
+    restrict an engine's depths via the flags below.)
+  * ``results/depth_leaves_table.csv``  -- the companion leaves table: average leaves
+    per tree, one row per dataset, one column per depth.
 
 Everything is printed to the screen as it runs (flushed per line).
 
@@ -61,9 +63,11 @@ def _mean_leaves(model) -> float:
 
 def run_experiment(dataset_names, engines, n_trees, seed):
     """``engines`` is a list of ``(label, approach, depths)``. Returns
-    ``results[(dataset, label)] = {depth: seconds}``, the tidy rows, and the sorted
-    union of all depths (the table's columns)."""
+    ``results[(dataset, label)] = {depth: seconds}``, ``leaves[(dataset, depth)] =
+    mean leaves`` (engine-independent), the tidy rows, and the sorted union of all
+    depths (the table's columns)."""
     results = {}
+    leaves = {}
     tidy_rows = []
     all_depths = sorted({d for _label, _approach, depths in engines for d in depths})
     for name in dataset_names:
@@ -76,21 +80,23 @@ def run_experiment(dataset_names, engines, n_trees, seed):
             for depth in depths:
                 model = train_lgb(X_df, y, task, n_estimators=n_trees, max_depth=depth,
                                   seed=seed, num_leaves=None)
-                leaves = _mean_leaves(model)
+                mean_leaves = _mean_leaves(model)
+                leaves[(name, depth)] = mean_leaves  # same model per depth for every engine
                 seconds, _imp = time_fast(model, X_df, y, metric, approach=approach)
                 results[(name, label)][depth] = seconds
                 tidy_rows.append(dict(
                     dataset=name, task=task, engine=label, approach=approach,
                     depth=depth, n_trees=n_trees, n=int(X.shape[0]),
-                    n_features=int(X.shape[1]), mean_leaves=leaves, seconds=seconds,
+                    n_features=int(X.shape[1]), mean_leaves=mean_leaves, seconds=seconds,
                 ))
-                print(f"  {label}  depth={depth:>2d}  mean_leaves={leaves:>7.1f}  "
+                print(f"  {label}  depth={depth:>2d}  mean_leaves={mean_leaves:>7.1f}  "
                       f"{label}_efpi={seconds:8.3f}s", flush=True)
-    return results, tidy_rows, all_depths
+    return results, leaves, tidy_rows, all_depths
 
 
 # --------------------------------------------------------------------------- #
-# Output: table with columns [dataset, v1/v2, <each depth>]
+# Output tables (both keyed by depth columns): runtime [dataset, v1/v2, ...] and
+# leaves [dataset, ...]
 # --------------------------------------------------------------------------- #
 def _results_table(results, dataset_names, engines, all_depths):
     header = ["dataset", "v1/v2", *[str(d) for d in all_depths]]
@@ -105,14 +111,33 @@ def _results_table(results, dataset_names, engines, all_depths):
     return header, rows
 
 
-def _print_table(header, rows):
+def _leaves_table(leaves, dataset_names, all_depths):
+    header = ["dataset", *[str(d) for d in all_depths]]
+    rows = []
+    for name in dataset_names:
+        cells = [
+            f"{leaves[(name, d)]:.0f}" if (name, d) in leaves else "NaN"
+            for d in all_depths
+        ]
+        rows.append([name, *cells])
+    return header, rows
+
+
+def _print_table(title, header, rows):
     widths = [max(12, len(header[0]))] + [10] * (len(header) - 1)
-    print("\nDepth experiment: EFPI runtime (seconds)", flush=True)
+    print(f"\n{title}", flush=True)
     line = "".join(f"{str(c):>{w}s}" for c, w in zip(header, widths))
     print(line, flush=True)
     print("-" * len(line), flush=True)
     for row in rows:
         print("".join(f"{str(c):>{w}s}" for c, w in zip(row, widths)), flush=True)
+
+
+def _write_csv(path, header, rows):
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(rows)
 
 
 def main():
@@ -134,7 +159,9 @@ def main():
     print(f"model: LightGBM, {args.trees} trees; "
           f"v2 depths={args.v2_depths}; v1 depths={args.v1_depths}", flush=True)
 
-    results, tidy_rows, all_depths = run_experiment(dataset_names, engines, args.trees, args.seed)
+    results, leaves, tidy_rows, all_depths = run_experiment(
+        dataset_names, engines, args.trees, args.seed
+    )
 
     # tidy CSV (one row per dataset x engine x depth)
     tidy_fields = ["dataset", "task", "engine", "approach", "depth", "n_trees", "n",
@@ -145,17 +172,20 @@ def main():
         w.writeheader()
         w.writerows(tidy_rows)
 
-    # table (the paper layout): dataset, v1/v2, then one column per depth
-    header, table_rows = _results_table(results, dataset_names, engines, all_depths)
-    _print_table(header, table_rows)
-    table_path = RESULTS / "depth_runtime_table.csv"
-    with open(table_path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(header)
-        writer.writerows(table_rows)
+    # paper-layout tables: runtime (dataset, v1/v2, <depths>) and leaves (dataset, <depths>)
+    runtime_header, runtime_rows = _results_table(results, dataset_names, engines, all_depths)
+    _print_table("Depth experiment: EFPI runtime (seconds)", runtime_header, runtime_rows)
+    runtime_path = RESULTS / "depth_runtime_table.csv"
+    _write_csv(runtime_path, runtime_header, runtime_rows)
+
+    leaves_header, leaves_rows = _leaves_table(leaves, dataset_names, all_depths)
+    _print_table("Depth experiment: avg leaves per tree", leaves_header, leaves_rows)
+    leaves_path = RESULTS / "depth_leaves_table.csv"
+    _write_csv(leaves_path, leaves_header, leaves_rows)
 
     print(f"\n  wrote {tidy_path}", flush=True)
-    print(f"  wrote {table_path}", flush=True)
+    print(f"  wrote {runtime_path}", flush=True)
+    print(f"  wrote {leaves_path}", flush=True)
 
 
 if __name__ == "__main__":
