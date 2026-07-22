@@ -30,8 +30,19 @@ from treesweeper import (
 )
 from treesweeper.reference import SklearnReference  
 
-ATOL = 1e-4
-RTOL = 1e-4
+# Three tolerance groups, one per kind of comparison (see the measured headroom):
+#   * NAIVE_ATOL   -- vs our own float64 brute-force oracle. Same predictor, so the only
+#                     error is float64 summation order (~1e-15) and the sampled path is
+#                     bit-exact under a shared seed. Tight.
+#   * SKLEARN_ATOL -- vs a native library's own predictions (our predict vs native, and
+#                     our PDP vs sklearn's brute partial_dependence). Floored by float32:
+#                     XGBoost accumulates leaves and compares split inputs in float32.
+#   * REPEATS_CONVERGENCE_ATOL -- vs sklearn's *randomized* permutation_importance. Two
+#                     independent Monte-Carlo estimates (50 permutations, different RNG
+#                     streams), so they only agree to sampling noise. Loose by nature.
+NAIVE_ATOL = 1e-10
+SKLEARN_ATOL = 1e-5
+REPEATS_CONVERGENCE_ATOL = 1e-2
 
 
 # --------------------------------------------------------------------------- #
@@ -129,10 +140,10 @@ _BINARY_MODEL_CASES = _to_pytest_params([m for m in _MODELS if m[2]])
 # --------------------------------------------------------------------------- #
 # Shared check bodies
 # --------------------------------------------------------------------------- #
-def _assert_dict_close(a: dict, b: dict):
+def _assert_dict_close(a: dict, b: dict, atol: float = NAIVE_ATOL):
     assert set(a) == set(b)
     for k in a:
-        np.testing.assert_allclose(a[k], b[k], atol=ATOL, rtol=RTOL)
+        np.testing.assert_allclose(a[k], b[k], atol=atol, rtol=atol)
 
 
 def _check_efpi_exact(model, X, y, metric):
@@ -141,14 +152,14 @@ def _check_efpi_exact(model, X, y, metric):
     _assert_dict_close(fast, naive)
 
 
-def _check_efpi_sampled(model, X, y, metric, seed=12345, reps=8):
+def _check_efpi_sampled(model, X, y, metric, seed=12345, reps=8, atol: float = NAIVE_ATOL):
     fast = FastEFPI(model, approach="fast").permutation_importance(
         X, y, metric=metric, repetitions=reps, random_state=seed
     )
     naive = NaiveReference(model).importance_sampled(
         X, y, metric, repetitions=reps, rng=np.random.default_rng(seed)
     )
-    _assert_dict_close(fast, naive)
+    _assert_dict_close(fast, naive, atol=atol)
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +174,7 @@ def test_pdp_matches_naive(family, binary, nan):
     assert set(fast) == set(naive)
     for f, res in fast.items():
         uniq, naive_vals = naive[f]  # uniq ends with NaN when the column has NaNs
-        np.testing.assert_allclose(res.evaluate(uniq), naive_vals, atol=ATOL, rtol=RTOL)
+        np.testing.assert_allclose(res.evaluate(uniq), naive_vals, atol=NAIVE_ATOL, rtol=NAIVE_ATOL)
         # NaN section present exactly for NaN-capable models
         if fpi.ensemble.supports_nan:
             assert res.nan_value is not None
@@ -192,10 +203,15 @@ def test_efpi_exact_all_model_types(family, binary, nan):
 # --------------------------------------------------------------------------- #
 # Sampled EFPI (non-separable metrics) -- exact match under a shared seed
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("metric_cls", [F1, Precision, AUCROC])
-def test_efpi_sampled_all_sampled_metrics(metric_cls):
+# AUCROC is rank-based, so the ~1e-15 summation-order gap between the fast sweep and the
+# full-model oracle can flip a near-tied score pair, moving AUC by a ~1/(n_pos*n_neg) quantum
+# (~2.5e-5 here) -- above NAIVE_ATOL. F1/Precision threshold at 0.5 and stay bit-exact.
+@pytest.mark.parametrize(
+    "metric_cls,atol", [(F1, NAIVE_ATOL), (Precision, NAIVE_ATOL), (AUCROC, 1e-3)]
+)
+def test_efpi_sampled_all_sampled_metrics(metric_cls, atol):
     model, X, y = _make_fitted_model(_xgboost_estimator, binary=True)
-    _check_efpi_sampled(model, X, y, metric_cls())
+    _check_efpi_sampled(model, X, y, metric_cls(), atol=atol)
 
 
 @pytest.mark.parametrize("family,binary,nan", _BINARY_MODEL_CASES)
@@ -208,15 +224,66 @@ def test_efpi_sampled_all_model_types(family, binary, nan):
 # scikit-learn cross-check: our exact R^2 EFPI vs sklearn's randomized FPI.
 # sklearn samples permutations, so it converges toward our closed form (loose atol).
 # --------------------------------------------------------------------------- #
-def test_sklearn_agreement_regression():
-    model, X, y = _make_fitted_model(_xgboost_estimator, binary=False)
-    fast = FastEFPI(model, approach="fast").permutation_importance(X, y, metric=R2())  # exact, no sampling
+@pytest.mark.parametrize(
+    "binary,metric_cls,scoring", [(False, R2, "r2"), (True, Accuracy, "accuracy")]
+)
+def test_sklearn_agreement_exact(binary, metric_cls, scoring):
+    # R2 and Accuracy are row-linear, so our EFPI is exact/closed-form (no sampling);
+    # sklearn's randomized FPI converges toward it and agrees to a loose atol.
+    model, X, y = _make_fitted_model(_xgboost_estimator, binary=binary)
+    fast = FastEFPI(model, approach="fast").permutation_importance(X, y, metric=metric_cls())
     skl = SklearnReference.permutation_importance(
-        model, X, y, scoring="r2", n_repeats=50, random_state=0
+        model, X, y, scoring=scoring, n_repeats=50, random_state=0
     )
     fast_arr = np.array([fast[f] for f in sorted(fast)])
     skl_arr = np.array([skl[f] for f in sorted(fast)])
-    np.testing.assert_allclose(fast_arr, skl_arr, atol=2e-2)
+    np.testing.assert_allclose(fast_arr, skl_arr, atol=REPEATS_CONVERGENCE_ATOL)
+
+
+@pytest.mark.parametrize(
+    "metric_cls,scoring", [(F1, "f1"), (Precision, "precision"), (AUCROC, "roc_auc")]
+)
+def test_sklearn_agreement_sampled(metric_cls, scoring):
+    # Our *sampled* FPI path (used for non-row-linear metrics) vs sklearn's randomized
+    # permutation_importance. Both draw 50 permutations from independent RNG streams, so
+    # they are two Monte Carlo estimates of the same quantity that agree to a loose atol.
+    model, X, y = _make_fitted_model(_xgboost_estimator, binary=True)
+    fast = FastEFPI(model, approach="fast").permutation_importance(
+        X, y, metric=metric_cls(), repetitions=50, random_state=0
+    )
+    skl = SklearnReference.permutation_importance(
+        model, X, y, scoring=scoring, n_repeats=50, random_state=0
+    )
+    fast_arr = np.array([fast[f] for f in sorted(fast)])
+    skl_arr = np.array([skl[f] for f in sorted(fast)])
+    np.testing.assert_allclose(fast_arr, skl_arr, atol=REPEATS_CONVERGENCE_ATOL)
+
+
+# --------------------------------------------------------------------------- #
+# scikit-learn cross-check: our full PDP vs sklearn's brute-force partial_dependence,
+# probed at every observed feature value, for every supported model type.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("family,binary,nan", _ALL_MODEL_CASES)
+def test_sklearn_pdp_agreement(family, binary, nan):
+    # Independent PDP cross-check vs sklearn, probed at every observed value per column.
+    # method="brute" (in SklearnReference.full_pdp) makes sklearn use our PDP definition
+    # rather than its tree-recursion default for forests. The grid is rounded to float32
+    # (the precision tree libraries compare inputs at) so values near a split threshold
+    # route the same way on both sides. Uncentered to compare absolute levels.
+    model, X, _ = _make_fitted_model(family, binary, nan)
+    ours = FastEFPI(model, approach="fast").pdp(X, centered=False)
+    grids = {}
+    for feature in ours:
+        column = X[:, feature]
+        observed = np.unique(column[~np.isnan(column)]).astype(np.float32).astype(np.float64)
+        grids[feature] = np.unique(observed)  # dedupe values that collide after rounding
+    assert grids  # the synthetic models always split on several features
+    skl = SklearnReference.full_pdp(model, X, grids)
+    for feature, grid in grids.items():
+        np.testing.assert_allclose(
+            ours[feature].evaluate(grid), np.asarray(skl[feature]["average"])[0],
+            atol=SKLEARN_ATOL, rtol=SKLEARN_ATOL,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -240,7 +307,9 @@ def test_predict_matches_native(family, binary, nan):
     # averaging forests (RandomForest / ExtraTrees).
     model, X, _ = _make_fitted_model(family, binary, nan)
     native = model.predict_proba(X)[:, 1] if binary else model.predict(X)
-    np.testing.assert_allclose(FastEFPI(model, approach="fast").predict(X), native, atol=ATOL, rtol=RTOL)
+    np.testing.assert_allclose(
+        FastEFPI(model, approach="fast").predict(X), native, atol=SKLEARN_ATOL, rtol=SKLEARN_ATOL
+    )
 
 
 @pytest.mark.parametrize("family,binary", [(_random_forest_estimator, False), (_extra_trees_estimator, True)], ids=["rf-reg", "et-bin"])
