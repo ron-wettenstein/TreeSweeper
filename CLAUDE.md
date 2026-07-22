@@ -59,8 +59,7 @@ These cost real debugging effort to get right (see git history / `fast_fpi.txt`)
 - `core/model_operations.py` — `Tree`/`TreeEnsemble` (flat numpy node arrays), `SubtreeBuilder` (builds treelite models via `ModelBuilder`), `gtil_predict`, and `SplitValuePredictor` (the sweep). This is where the algorithm lives.
 - `core/result_types.py` — `to_prediction` (margin→prediction via `is_classifier`), `PDPResult`, and the binning helpers (`bin_ids`, `interval_counts`).
 - `core/efpi.py`, `core/pdp.py` — the engine-agnostic consumers (`efpi_exact`, `efpi_sampled`, `pdp`) that turn any engine's split-prediction stream into results.
-- `algorithms/base.py` — `EFPIAlgorithm` ABC: the `iter_split_predictions` contract + the default `matrix_per_feature` / `permutation_importance` / `pdp` that delegate to the consumers.
-- `algorithms/fast_efpi.py` — `FastEFPIAlgorithm` (`"fast"`, GTIL sweep). `algorithms/path_sweep.py` + `algorithms/numba_forest.py` — `PathSweepAlgorithm` (`"path_sweep"`, compiled per-row sweep with fused kernels). The latter imports numba and must stay lazily imported (only from `api._construct`).
+- `algorithms/efpi_algorithm.py` — `EFPIAlgorithm` ABC (the `iter_split_predictions` contract + the default `matrix_per_feature` / `permutation_importance` / `pdp` that delegate to the consumers) and `FastEFPIAlgorithm` (`"fast"`, GTIL sweep — overrides nothing). `algorithms/path_sweep.py` + `algorithms/numba_forest.py` — `PathSweepAlgorithm` (`"path_sweep"`, compiled per-row sweep with fused kernels). The latter imports numba and must stay lazily imported (only from `api._construct`).
 - `reference.py` — `NaiveReference` (brute-force oracle on the same float64 backend; the correctness ground truth) and `SklearnReference` (cross-check against scikit-learn's randomized FPI / PDP).
 
 ## Testing approach

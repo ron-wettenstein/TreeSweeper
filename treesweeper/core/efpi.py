@@ -1,6 +1,6 @@
 """Engine-agnostic expected-feature-permutation-importance (EFPI) consumers.
 
-Both functions take an ``algo`` -- any :class:`treesweeper.algorithms.base.EFPIAlgorithm`
+Both functions take an ``algo`` -- any :class:`treesweeper.algorithms.efpi_algorithm.EFPIAlgorithm`
 -- and read its split-prediction stream; they contain no engine-specific logic, so
 every algorithm shares one exact path and one sampled path (and stays bit-for-bit with
 the others under a shared seed). An engine may still *override* these on its own class

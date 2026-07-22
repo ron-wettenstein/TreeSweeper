@@ -58,14 +58,20 @@ def train_xgb(X, y, task: str, n_estimators: int, max_depth: int, seed: int = 0)
     return model.fit(X, y)
 
 
-def train_lgb(X, y, task: str, n_estimators: int, max_depth: int, seed: int = 0):
+def train_lgb(X, y, task: str, n_estimators: int, max_depth: int, seed: int = 0,
+              num_leaves: Optional[int] = None):
     """LightGBM. Grows leaf-wise, so tree complexity is set by ``num_leaves`` rather
-    than ``max_depth``; we tie ``num_leaves`` to the depth (``2**depth - 1``, clamped
-    to LightGBM's 131072 max) so depth actually drives the node count K."""
+    than ``max_depth``. ``num_leaves`` (clamped to LightGBM's 131072 max):
+      * ``None`` (default) -> ``2**depth - 1``, i.e. tie the leaf budget to the depth
+        (a full depth-``d`` tree), so depth drives the node count K;
+      * an explicit int -> a fixed leaf budget regardless of depth (e.g. 100), so the
+        tree can grow deeper without adding leaves once the budget is hit.
+    Either way ``max_depth`` still hard-caps how deep any path can go."""
     import lightgbm as lgb
 
-    num_leaves = min(2 ** max_depth - 1, 131072)
-    common = dict(n_estimators=n_estimators, max_depth=max_depth, num_leaves=num_leaves,
+    leaf_budget = 2 ** max_depth - 1 if num_leaves is None else num_leaves
+    leaf_budget = min(leaf_budget, 131072)
+    common = dict(n_estimators=n_estimators, max_depth=max_depth, num_leaves=leaf_budget,
                   min_child_samples=5, learning_rate=0.3, random_state=seed,
                   n_jobs=-1, verbose=-1)
     model = (lgb.LGBMClassifier(**common) if task == "binary" else lgb.LGBMRegressor(**common))

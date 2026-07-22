@@ -113,8 +113,7 @@ python -m pytest tests/test_correctness.py -q -k nan   # NaN tests only
 | `core/model_operations.py` | `Tree`/`TreeEnsemble`, `SubtreeBuilder`, the `SplitValuePredictor` sweep, GTIL prediction |
 | `core/result_types.py` | `PDPResult`, the margin→prediction link, and the binning helpers |
 | `core/efpi.py`, `core/pdp.py` | Engine-agnostic EFPI (exact + sampled) and PDP consumers |
-| `algorithms/base.py` | `EFPIAlgorithm` ABC: the split-prediction contract + shared consumers |
-| `algorithms/fast_efpi.py` | `fast` engine (GTIL sweep) |
+| `algorithms/efpi_algorithm.py` | `EFPIAlgorithm` ABC (split-prediction contract + shared consumers) and `FastEFPIAlgorithm`, the `fast` engine (GTIL sweep) |
 | `algorithms/path_sweep.py`, `algorithms/numba_forest.py` | `path_sweep` engine (compiled per-row sweep) |
 | `reference.py` | `NaiveReference` (oracle) and `SklearnReference` (cross-check) |
 

@@ -96,7 +96,7 @@ def _construct(approach_name: str, ensemble):
     """Build the concrete algorithm for a resolved engine name (lazy imports so the base
     install never needs numba)."""
     if approach_name == "fast":
-        from treesweeper.algorithms.fast_efpi import FastEFPIAlgorithm
+        from treesweeper.algorithms.efpi_algorithm import FastEFPIAlgorithm
 
         return FastEFPIAlgorithm(ensemble)
     if approach_name == "path_sweep":

@@ -62,7 +62,7 @@ from numba import njit
 from treesweeper.core.model_operations import SplitPrediction
 from treesweeper.core.result_types import PDPResult, to_prediction
 from treesweeper.scoring import R2, Recall, ScoringFunction
-from treesweeper.algorithms.base import EFPIAlgorithm
+from treesweeper.algorithms.efpi_algorithm import EFPIAlgorithm
 from treesweeper.algorithms.numba_forest import (
     MODE_EFPI,
     NumbaEngineBase,

@@ -2,8 +2,9 @@
 
 Evaluation for the paper's results section: **correctness** (fast == brute force to
 machine precision) and **scaling** — data-size scaling is shown by the four real
-datasets (small→large, exact EFPI is `O(n)` vs the brute force's `O(n²)`), and a
-synthetic depth sweep shows the effect of tree complexity. A convergence figure shows
+datasets (small→large, exact EFPI is `O(n)` vs the brute force's `O(n²)`), and a depth
+experiment on california + miniboone shows how v2's runtime responds to tree
+complexity (two LightGBM leaf-budget regimes per dataset). A convergence figure shows
 that our closed form is exactly the value scikit-learn's *sampled* permutation
 importance converges to. Plus three cross-approach comparison tables (exact EFPI,
 sampled FPI, full PDP) against `path_sweep`, scikit-learn, and woodelf.
@@ -26,8 +27,8 @@ california, miniboone, yearmsd) and reuses it for all three tables:
 |---|---|---|
 | `run_benchmarks.py`    | `results/table{1,2,3}_*.csv` (+ `table1b_efpi_estimation.csv`) | the three tables above, plus the EFPI-estimation detail behind Table 1 |
 | `run_ram_benchmarks.py`| `results/ram_table{1,2,3}_*.csv` | peak RAM of v1/v2 on the same three tasks (see below) |
-| `run_scaling.py`       | `results/scaling_depth.csv` | data for the depth figure (LightGBM, depths 3→30) |
-| `plot.py`              | `results/scaling_depth.png` | **Fig 1** speedup vs tree depth |
+| `run_scaling.py`       | `results/depth_runtime.csv` (+ `depth_runtime_table.csv`) | data for the depth figure — v2 EFPI runtime vs depth on california + miniboone, two LightGBM leaf-budget regimes (LightGBM, 10 trees, depths 6→20) |
+| `plot.py`              | `results/depth_runtime.png` | **Fig 1** v2 EFPI runtime vs tree depth (one panel per dataset, one line per leaf budget) |
 | `plot_convergence.py`  | `results/convergence_california_*.png` | **Fig 2** — sklearn's sampled FPI converges to our exact expectation (LightGBM, native float64 → exact agreement) |
 
 ## Peak RAM (`run_ram_benchmarks.py`)
@@ -118,7 +119,7 @@ python -m benchmarks.run_benchmarks --fresh                              # start
 # miniboone + yearmsd sklearn PDP) -- validates the EFPI estimate against real time.
 python -m benchmarks.run_benchmarks --run_slow_naive_approaches
 
-# Depth figure (synthetic, LightGBM, depths 3→30)
+# Depth figure (v2 EFPI runtime vs depth; california + miniboone, LightGBM, 10 trees)
 python -m benchmarks.run_scaling
 python -m benchmarks.plot
 

@@ -1,4 +1,4 @@
-"""The algorithm base class: one split-prediction contract, shared consumers.
+"""The algorithm base class + the FastEFPI engine: one split-prediction contract, shared consumers.
 
 Every engine is piecewise-constant in a single feature, so it can enumerate, per feature,
 the full-model prediction on each of that feature's constant intervals. An engine only
@@ -10,6 +10,10 @@ guarantees they agree with each other (and with ``NaiveReference``) by construct
 An engine overrides :meth:`permutation_importance` / :meth:`pdp` / :meth:`matrix_per_feature`
 only when it has a genuinely faster specialization (e.g. PathSweep's fused numba kernels);
 the base implementations remain the correctness reference and the fallback.
+
+:class:`FastEFPIAlgorithm` (``approach="fast"``) lives here too: the treelite GTIL sweep
+engine that overrides nothing, using the shared consumers unchanged. It is the default
+engine and the fallback when numba is unavailable.
 """
 from __future__ import annotations
 
@@ -20,7 +24,12 @@ import numpy as np
 
 from treesweeper.core import efpi as _efpi_consumers
 from treesweeper.core import pdp as _pdp_consumers
-from treesweeper.core.model_operations import SplitPrediction, TreeEnsemble
+from treesweeper.core.model_operations import (
+    SplitPrediction,
+    SplitValuePredictor,
+    TreeEnsemble,
+    gtil_predict,
+)
 from treesweeper.core.result_types import to_prediction
 from treesweeper.model_io import load_model
 from treesweeper.scoring import LogLoss, MSE, ScoringFunction, prepare_labels
@@ -129,3 +138,29 @@ class EFPIAlgorithm(ABC):
 
     def _efpi_sampled(self, X, y, metric: ScoringFunction, repetitions: int, rng) -> dict[int, float]:
         return _efpi_consumers.efpi_sampled(self, X, y, metric, repetitions, rng)
+
+
+class FastEFPIAlgorithm(EFPIAlgorithm):
+    """FastEFPI engine (``approach="fast"``): the treelite GTIL sweep.
+
+    Produces the split-prediction stream from :class:`SplitValuePredictor` -- a telescoping
+    per-threshold sweep over per-feature sub-tree ensembles, predicted with treelite GTIL (no
+    compilation). No optional dependencies, so this is the default engine and the fallback
+    when numba is unavailable. Uses the base class's shared EFPI / PDP consumers unchanged.
+    """
+
+    def __init__(self, model):
+        self._load(model)
+        self._svp = SplitValuePredictor(self.ensemble)
+
+    def predict_margin(self, X: np.ndarray) -> np.ndarray:
+        X = self.ensemble.prepare_input(X)
+        return gtil_predict(self.ensemble.full_model(), X)
+
+    def iter_split_predictions(
+        self,
+        X: np.ndarray,
+        features: Optional[set] = None,
+        progress_desc: Optional[str] = None,
+    ) -> Iterator[SplitPrediction]:
+        return self._svp.iter_split_predictions(X, features=features, progress_desc=progress_desc)
