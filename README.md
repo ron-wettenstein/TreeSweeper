@@ -76,7 +76,7 @@ All engines share one float64 backend and one set of scoring consumers, so they 
 | Metric | Row-separable | Path |
 |---|---|---|
 | `MSE`, `MAE`, `LogLoss`, `Accuracy`, `R2`, `Recall` | yes | exact closed form |
-| `F1`, `Precision`, `AUCROC` | no | sampled (`repetitions` required) |
+| `F1`, `Precision`, `AUCROC`, `Correlation` | no | sampled (`repetitions` required) |
 
 A metric is exact when it's an affine function of a sum of per-row terms. This includes some surprises: `R2` (`SS_tot` is a label-only constant) and `Recall` (`TP/P`, and `P` is a label-only constant). `Precision`/`F1` are *not* exact — their denominators depend on the predicted-positive count, which varies under permutation.
 
