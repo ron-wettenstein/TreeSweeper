@@ -7,7 +7,7 @@ name = "treesweeper"
 version = "0.1.0"
 description = "Fast expected feature permutation importance (EFPI) and partial dependence plots (PDP) on gradient-boosted tree ensembles."
 requires-python = ">=3.10"
-authors = [{ name = "Ron Wettenstein" }]
+authors = [{ name = "Anonymous Authors" }]
 # Core: numpy + treelite are imported at module scope; scikit-learn and xgboost
 # back the supported model loaders / references (imported lazily but part of the
 # advertised surface). LightGBM and numba are optional (extras below).
@@ -22,9 +22,6 @@ dependencies = [
 lightgbm = ["lightgbm"]                          # LightGBM model loading
 path-sweep = ["numba"]                           # approach="path_sweep": compiled per-row sweep
 test = ["pytest", "lightgbm", "numba"]           # full test suite (every model family + every engine)
-
-[project.urls]
-Repository = "https://github.com/ron-wettenstein/TreeSweeper"
 
 [tool.setuptools.packages.find]
 include = ["treesweeper*"]                  # ships treesweeper and its subpackages (core, algorithms); excludes tests/ and benchmarks/

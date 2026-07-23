@@ -4,7 +4,7 @@ Supports XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest
 ExtraTrees; numerical features, regression and binary classification.
 
 The single entry point is :class:`FastEFPI` (or the functional :func:`permutation_importance`
-/ :func:`partial_dependence`), which dispatches to one of three interchangeable engines via
+/ :func:`partial_dependence`), which dispatches to one of two interchangeable engines via
 its ``approach`` argument -- see :mod:`treesweeper.api`.
 """
 from treesweeper.api import (
