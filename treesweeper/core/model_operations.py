@@ -376,8 +376,16 @@ class SubtreeBuilder:
 # --------------------------------------------------------------------------- #
 def gtil_predict(model: treelite.Model, X: np.ndarray) -> np.ndarray:
     """Raw margin per row (pre-link). ``pred_margin=True`` is essential: it
-    bypasses sigmoid/softmax so the leaf sums remain additive."""
-    pred = treelite.gtil.predict(model, X, pred_margin=True)
+    bypasses sigmoid/softmax so the leaf sums remain additive.
+
+    ``nthread=1`` pins GTIL to a single thread. Its default is ``nthread=-1``
+    (all cores), which would make the ``"fast"`` (v1) engine implicitly
+    multi-threaded while the ``"path_sweep"`` (v2) numba engine stays
+    single-threaded -- an apples-to-oranges timing comparison whose result
+    swings with the machine's core count. Keeping v1 single-threaded matches v2
+    (and single-threaded scikit-learn), so benchmarks are like-for-like and
+    machine-independent."""
+    pred = treelite.gtil.predict(model, X, pred_margin=True, nthread=1)
     return np.asarray(pred).reshape(X.shape[0], -1)[:, 0]
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -60,9 +61,17 @@ def main():
     # sklearn sampled baseline: one call yields the per-repeat R2 drops; the estimate
     # after k repeats is the running mean of the first k of them.
     from sklearn.inspection import permutation_importance
-    result = permutation_importance(
-        model, X, y, scoring="r2", n_repeats=args.repeats, random_state=args.seed
-    )
+    with warnings.catch_warnings():
+        # LightGBM's sklearn wrapper assigns synthetic feature names (Column_0, ...) at
+        # fit even for a bare array, so scikit-learn warns that the array has no feature
+        # names each time permutation_importance re-predicts on it. The predictions are
+        # identical either way; silence the benign, repeated warning.
+        warnings.filterwarnings(
+            "ignore", message="X does not have valid feature names", category=UserWarning
+        )
+        result = permutation_importance(
+            model, X, y, scoring="r2", n_repeats=args.repeats, random_state=args.seed
+        )
     per_repeat = result.importances[feature_index]
     running_mean = np.cumsum(per_repeat) / np.arange(1, args.repeats + 1)
 
