@@ -50,6 +50,12 @@ LOSS_LOGLOSS = 2   # clipped binary cross-entropy   -> LogLoss (param = eps)
 LOSS_ACCURACY = 3  # 1[(p >= param) == y]           -> Accuracy (param = threshold)
 LOSS_TP = 4        # 1[p >= 0.5 and y == 1]         -> Recall numerator
 
+# inverse links applied to the margin in-kernel (ids for TreeEnsemble.link)
+LINK_IDENTITY = 0
+LINK_SIGMOID = 1
+LINK_EXP = 2
+LINK_IDS = {"identity": LINK_IDENTITY, "sigmoid": LINK_SIGMOID, "exp": LINK_EXP}
+
 
 # --------------------------------------------------------------------------- #
 # Flat forest + per-feature threshold tables
@@ -149,8 +155,17 @@ def predict_margin_kernel(
 # In-kernel consumers (used by the engine's fused kernel)
 # --------------------------------------------------------------------------- #
 @njit(inline="always")
-def _loss_value(margin, y_i, loss_id, param, apply_sigmoid):
-    p = 1.0 / (1.0 + np.exp(-margin)) if apply_sigmoid else margin
+def _link_value(margin, link_id):
+    if link_id == LINK_SIGMOID:
+        return 1.0 / (1.0 + np.exp(-margin))
+    if link_id == LINK_EXP:
+        return np.exp(margin)
+    return margin
+
+
+@njit(inline="always")
+def _loss_value(margin, y_i, loss_id, param, link_id):
+    p = _link_value(margin, link_id)
     if loss_id == LOSS_SQ:
         d = y_i - p
         return d * d
@@ -167,7 +182,7 @@ def _loss_value(margin, y_i, loss_id, param, apply_sigmoid):
 
 
 @njit(inline="always")
-def _row_efpi_score(row, n_cols, y_i, weights, loss_id, param, apply_sigmoid):
+def _row_efpi_score(row, n_cols, y_i, weights, loss_id, param, link_id):
     """Sum_b weights[b] * loss(y_i, row[b]), re-evaluating the loss only when
     the margin changes between (populated) bins -- O(prediction changes)
     transcendentals instead of O(bins)."""
@@ -179,14 +194,14 @@ def _row_efpi_score(row, n_cols, y_i, weights, loss_id, param, apply_sigmoid):
         if w != 0.0:
             margin = row[b]
             if margin != previous:
-                loss = _loss_value(margin, y_i, loss_id, param, apply_sigmoid)
+                loss = _loss_value(margin, y_i, loss_id, param, link_id)
                 previous = margin
             acc += loss * w
     return acc
 
 
 @njit(inline="always")
-def _row_pdp_accumulate(row, n_cols, acc_bins, apply_sigmoid):
+def _row_pdp_accumulate(row, n_cols, acc_bins, link_id):
     """acc_bins[b] += link(row[b]), reusing the link value while the margin is
     unchanged between adjacent bins."""
     previous = np.inf
@@ -194,7 +209,7 @@ def _row_pdp_accumulate(row, n_cols, acc_bins, apply_sigmoid):
     for b in range(n_cols):
         margin = row[b]
         if margin != previous:
-            value = 1.0 / (1.0 + np.exp(-margin)) if apply_sigmoid else margin
+            value = _link_value(margin, link_id)
             previous = margin
         acc_bins[b] += value
 
@@ -251,7 +266,7 @@ class NumbaEngineBase:
         return out + d.base_score
 
     def _run_fused(self, X, mode, feature_mask, y, weights_flat, loss_id, param,
-                   apply_sigmoid, acc_f, baseline_out, bins_flat, inc_link, total_link):
+                   link_id, acc_f, baseline_out, bins_flat, inc_link, total_link):
         d = self.data
         full_margin = np.empty(X.shape[0], dtype=np.float64)
         self._fused_kernel(
@@ -259,14 +274,14 @@ class NumbaEngineBase:
             d.default_left, d.leaf_value, d.node_bin, d.op_le,
             self.ens.supports_nan, d.base_score, d.max_path,
             self.s_of, self.bin_offsets, feature_mask, self.max_cols,
-            mode, weights_flat, loss_id, param, apply_sigmoid,
+            mode, weights_flat, loss_id, param, link_id,
             acc_f, baseline_out, bins_flat, inc_link, total_link, full_margin,
         )
         return full_margin
 
     # -- fused consumers ------------------------------------------------------ #
     def efpi_fused(
-        self, X, y, loss_id: int, param: float, apply_sigmoid: bool
+        self, X, y, loss_id: int, param: float, link_id: int
     ) -> tuple[dict[int, float], np.ndarray]:
         """Exact expected score per feature for one fused loss primitive:
         ``E_f = mean_i sum_b weight_b * loss(y_i, margin_ib)`` with bin weights
@@ -289,7 +304,7 @@ class NumbaEngineBase:
         baseline_sum = np.zeros(1, dtype=np.float64)
         full_margin = self._run_fused(
             X, MODE_EFPI, feature_mask, y, weights_flat, loss_id, param,
-            apply_sigmoid, loss_sums, baseline_sum,
+            link_id, loss_sums, baseline_sum,
             _DUMMY_F8_1D, _DUMMY_F8_1D, _DUMMY_F8_1D,
         )
         # loss_sums[f] holds sum_i (E_if - baseline_i) over rows where f is on the
@@ -300,7 +315,7 @@ class NumbaEngineBase:
         return expected, full_margin
 
     def pdp_fused(
-        self, X, apply_sigmoid: bool, features: Optional[set] = None
+        self, X, link_id: int, features: Optional[set] = None
     ) -> tuple[list[tuple[int, np.ndarray, np.ndarray]], np.ndarray]:
         """Per selected feature ``(feature, thresholds, per-bin link means)``
         (NaN bin last when supported) without materializing the margin matrix,
@@ -318,7 +333,7 @@ class NumbaEngineBase:
         total_link = np.zeros(1, dtype=np.float64)
         full_margin = self._run_fused(
             X, MODE_PDP, feature_mask, _DUMMY_F8_1D, _DUMMY_F8_1D, 0, 0.0,
-            apply_sigmoid, _DUMMY_F8_1D, _DUMMY_F8_1D,
+            link_id, _DUMMY_F8_1D, _DUMMY_F8_1D,
             bins_flat, incident_link, total_link,
         )
         # bins_flat holds link sums over rows where f is on the path; every other

@@ -30,7 +30,7 @@ def pdp(algo, X: np.ndarray, features=None, centered: bool = True) -> dict[int, 
     for split_pred in algo.iter_split_predictions(
         X, features=wanted_features, progress_desc="PDP"
     ):
-        pdp_value = float(to_prediction(split_pred.predictions, algo.is_classifier).mean()) - center
+        pdp_value = float(to_prediction(split_pred.predictions, algo.link).mean()) - center
         if split_pred.is_nan:
             nan_values[split_pred.feature] = pdp_value
         else:

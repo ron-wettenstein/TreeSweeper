@@ -23,11 +23,11 @@ class NaiveReference:
 
     def __init__(self, model):
         self.ensemble = load_model(model)
-        self.is_classifier = self.ensemble.is_classifier
+        self.link = self.ensemble.link
 
     def _predict(self, X) -> np.ndarray:
         X = self.ensemble.prepare_input(X)
-        return to_prediction(gtil_predict(self.ensemble.full_model(), X), self.is_classifier)
+        return to_prediction(gtil_predict(self.ensemble.full_model(), X), self.link)
 
     def _features(self):
         return self.ensemble.features_with_splits()

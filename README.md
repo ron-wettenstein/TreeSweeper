@@ -8,7 +8,7 @@ Permutation importance normally requires re-predicting the whole model on many p
 
 - **Exact** expected permutation importance for row-separable metrics (MSE, MAE, LogLoss, Accuracy, R²) — a closed form, no sampling.
 - A **sampled** path (reusing the same precomputed sweep) for metrics that couple rows non-affinely (AUC-ROC, F1, Precision).
-- **Full-resolution PDP** (every split point) for regressors and binary classifiers, including the classifier link (sigmoid).
+- **Full-resolution PDP** (every split point) for regressors and binary classifiers, on the model's prediction scale (sigmoid for classifiers, exp for Poisson / gamma / Tweedie objectives).
 - Numerical features with **NaN** support (missing values route via the model's learned default directions).
 
 ## Install
@@ -57,7 +57,7 @@ importance = permutation_importance(model, X, y, metric=MSE())   # approach="aut
 pdp = partial_dependence(model, X)
 ```
 
-For binary classifiers, pass an `XGBClassifier`; predictions use the raw margin internally and the sigmoid link is applied at the metric/PDP boundary. Default metrics are `MSE` for regression and `LogLoss` for binary if none is given.
+For binary classifiers, pass an `XGBClassifier`; predictions use the raw margin internally and the sigmoid link is applied at the metric/PDP boundary. Log-link regressors (e.g. `objective="count:poisson"`, `"reg:gamma"`, `"reg:tweedie"`, or LightGBM / HistGradientBoosting `poisson` / `gamma` / `tweedie`) work the same way with an exp link. Default metrics are `MSE` for regression and `LogLoss` for binary if none is given.
 
 ## Engines
 
@@ -119,4 +119,4 @@ python -m pytest tests/test_correctness.py -q -k nan   # NaN tests only
 
 ## Scope
 
-v1 targets **numerical features**, **regression and binary classification**, across XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees. Categorical splits and multiclass are rejected at parse time. Averaging ensembles (RandomForest / ExtraTrees) are converted to an equivalent additive form (`1/T` folded into the leaves; a binary classifier's per-class vector leaf collapsed to the positive-class probability), so the same algorithm handles them; a forest classifier therefore predicts a probability with an identity link (no sigmoid). Missing values are supported and follow the model's learned default directions. Prediction runs in float64 for an exact additive decomposition.
+v1 targets **numerical features**, **regression and binary classification**, across XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees. Categorical splits and multiclass are rejected at parse time. The model's output link may be identity, sigmoid, or exp; other output transforms (e.g. XGBoost `binary:hinge` / `binary:logitraw`, LightGBM `cross_entropy_lambda` / `reg_sqrt` / a scaled `sigmoid`) are rejected at parse time. Averaging ensembles (RandomForest / ExtraTrees, LightGBM `boosting_type="rf"`) are converted to an equivalent additive form (`1/T` folded into the leaves; a scikit-learn binary classifier's per-class vector leaf collapsed to the positive-class probability), so the same algorithm handles them; a scikit-learn forest classifier therefore predicts a probability with an identity link (no sigmoid), while a LightGBM rf keeps its objective's link. Missing values are supported and follow the model's learned default directions. Prediction runs in float64 for an exact additive decomposition.

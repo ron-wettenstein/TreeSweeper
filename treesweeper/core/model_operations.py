@@ -73,6 +73,7 @@ class TreeEnsemble:
         leaf_output_type: str,
         comparison_op: str = "<",
         task: str = "regression",
+        link: str = "identity",
         supports_nan: bool = True,
         input_threshold_type: str = "float64",
     ):
@@ -82,7 +83,10 @@ class TreeEnsemble:
         self.threshold_type = threshold_type
         self.leaf_output_type = leaf_output_type
         self.comparison_op = comparison_op  # "<" or "<="
-        self.task = task  # "regression" | "binary" (binary => sigmoid link)
+        self.task = task  # "regression" | "binary" (picks the default metric)
+        # Inverse link mapping the raw margin to the model's prediction:
+        # "identity" | "sigmoid" | "exp". Applied only at the metric / PDP boundary.
+        self.link = link
         self.supports_nan = supports_nan  # False: model rejects NaN inputs -> no NaN bin
         # Precision the *source* model routes splits at: XGBoost casts inputs to
         # float32, LightGBM / sklearn are float64. See `prepare_input`.

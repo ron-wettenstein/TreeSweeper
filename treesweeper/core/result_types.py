@@ -1,8 +1,8 @@
 """Result types and the margin->prediction boundary shared by every engine.
 
 Predictions flow through the pipeline as raw margins; the inverse link (sigmoid for a
-binary classifier, identity for regression) is applied only here, at the scoring / PDP
-boundary. ``PDPResult`` is the public partial-dependence result; ``bin_ids`` /
+binary classifier, exp for a log-link regressor, identity otherwise) is applied only
+here, at the scoring / PDP boundary. ``PDPResult`` is the public partial-dependence result; ``bin_ids`` /
 ``interval_counts`` map feature values onto the sweep's interval columns.
 """
 from __future__ import annotations
@@ -20,9 +20,15 @@ def _sigmoid(margins: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-margins))
 
 
-def to_prediction(margins: np.ndarray, is_classifier: bool) -> np.ndarray:
-    """Raw margin -> prediction: sigmoid for a (binary) classifier, identity otherwise."""
-    return _sigmoid(margins) if is_classifier else margins
+def to_prediction(margins: np.ndarray, link: str) -> np.ndarray:
+    """Raw margin -> prediction through the model's inverse ``link`` (``TreeEnsemble.link``):
+    "sigmoid" (binary classifier, logistic regression), "exp" (Poisson / gamma / Tweedie /
+    Cox objectives), or "identity"."""
+    if link == "sigmoid":
+        return _sigmoid(margins)
+    if link == "exp":
+        return np.exp(margins)
+    return margins
 
 
 # --------------------------------------------------------------------------- #

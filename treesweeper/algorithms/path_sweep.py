@@ -59,9 +59,11 @@ from treesweeper.core.result_types import PDPResult, to_prediction
 from treesweeper.scoring import R2, Recall, ScoringFunction
 from treesweeper.algorithms.efpi_algorithm import EFPIAlgorithm
 from treesweeper.algorithms.numba_forest import (
+    LINK_IDS,
     MODE_EFPI,
     NumbaEngineBase,
     _fused_loss_spec,
+    _link_value,
     _loss_value,
     _row_efpi_score,
     _row_pdp_accumulate,
@@ -181,7 +183,7 @@ def path_sweep_fused_kernel(
     root_of_tree, feature, threshold, left, right, default_left, leaf_value,
     node_bin, op_le, supports_nan, base_score, max_path,
     s_of, bin_offsets, feature_mask, max_cols,
-    mode, weights_flat, loss_id, param, apply_sigmoid,
+    mode, weights_flat, loss_id, param, link_id,
     loss_sums, baseline_sum, bins_flat, incident_link, total_link, full_margin,
 ):
     """One pass over the rows serving both fused consumers. Per row: one descent
@@ -252,10 +254,10 @@ def path_sweep_fused_kernel(
 
         # -- the row's full-model consumer term --------------------------------- #
         if mode == MODE_EFPI:
-            base_value = _loss_value(margin, y[i], loss_id, param, apply_sigmoid)
+            base_value = _loss_value(margin, y[i], loss_id, param, link_id)
             baseline_sum[0] += base_value
         else:
-            base_value = 1.0 / (1.0 + np.exp(-margin)) if apply_sigmoid else margin
+            base_value = _link_value(margin, link_id)
             total_link[0] += base_value
 
         # -- stable counting sort: incidences grouped by feature, tree order --- #
@@ -288,12 +290,12 @@ def path_sweep_fused_kernel(
             if mode == MODE_EFPI:
                 score = _row_efpi_score(
                     row, n_cols, y[i], weights_flat[offset:offset + n_cols],
-                    loss_id, param, apply_sigmoid,
+                    loss_id, param, link_id,
                 )
                 loss_sums[f] += score - base_value
             else:
                 _row_pdp_accumulate(
-                    row, n_cols, bins_flat[offset:offset + n_cols], apply_sigmoid
+                    row, n_cols, bins_flat[offset:offset + n_cols], link_id
                 )
                 incident_link[f] += base_value
 
@@ -400,9 +402,9 @@ class PathSweepAlgorithm(EFPIAlgorithm):
     # -- fused overrides ----------------------------------------------------- #
     def pdp(self, X, features=None, centered: bool = True) -> dict[int, PDPResult]:
         wanted_features = None if features is None else set(features)
-        per_feature, full_margin = self._engine.pdp_fused(X, self.is_classifier, wanted_features)
+        per_feature, full_margin = self._engine.pdp_fused(X, LINK_IDS[self.link], wanted_features)
         center = (
-            float(np.mean(to_prediction(full_margin, self.is_classifier))) if centered else 0.0
+            float(np.mean(to_prediction(full_margin, self.link))) if centered else 0.0
         )
         results: dict[int, PDPResult] = {}
         for feature, thresholds, bin_means in per_feature:
@@ -427,9 +429,9 @@ class PathSweepAlgorithm(EFPIAlgorithm):
         loss_id, param = spec
         y = np.asarray(y, dtype=np.float64)
         expected_primitive, full_margin = self._engine.efpi_fused(
-            X, y, loss_id, param, self.is_classifier
+            X, y, loss_id, param, LINK_IDS[self.link]
         )
-        baseline_score = metric(y, to_prediction(full_margin, self.is_classifier))
+        baseline_score = metric(y, to_prediction(full_margin, self.link))
         n = X.shape[0]
         metric_type = type(metric)
         importance: dict[int, float] = {}

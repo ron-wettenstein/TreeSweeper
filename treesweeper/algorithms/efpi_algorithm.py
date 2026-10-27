@@ -38,12 +38,13 @@ from treesweeper.scoring import LogLoss, MSE, ScoringFunction, prepare_labels
 class EFPIAlgorithm(ABC):
     """Base class for the interchangeable EFPI/PDP engines.
 
-    Subclasses set ``self.ensemble`` / ``self.is_classifier`` (see :meth:`_load`) and
-    implement :meth:`predict_margin` and :meth:`iter_split_predictions`.
+    Subclasses set ``self.ensemble`` / ``self.is_classifier`` / ``self.link`` (see
+    :meth:`_load`) and implement :meth:`predict_margin` and :meth:`iter_split_predictions`.
     """
 
     ensemble: TreeEnsemble
     is_classifier: bool
+    link: str
 
     def _load(self, model) -> TreeEnsemble:
         """Accept either a raw fitted model or an already-parsed ``TreeEnsemble`` (the
@@ -51,6 +52,7 @@ class EFPIAlgorithm(ABC):
         ensemble = model if isinstance(model, TreeEnsemble) else load_model(model)
         self.ensemble = ensemble
         self.is_classifier = ensemble.is_classifier
+        self.link = ensemble.link
         return ensemble
 
     # -- prediction ---------------------------------------------------------- #
@@ -59,8 +61,9 @@ class EFPIAlgorithm(ABC):
         """Raw model margin per row (pre-link)."""
 
     def predict(self, X: np.ndarray) -> np.ndarray:
-        """Prediction per row: probabilities for a classifier, values otherwise."""
-        return to_prediction(self.predict_margin(X), self.is_classifier)
+        """Prediction per row: the margin through the model's inverse link
+        (probabilities for a classifier, values otherwise)."""
+        return to_prediction(self.predict_margin(X), self.link)
 
     # -- the split-prediction stream (the engine's one required producer) ----- #
     @abstractmethod

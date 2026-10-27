@@ -103,16 +103,74 @@ def _extra_trees_estimator(binary):
     return cls(n_estimators=15, max_depth=4, random_state=0)
 
 
+# Non-identity-link models: the margin goes through exp (log-link objectives) or a
+# sigmoid on a regressor, applied at the metric / PDP boundary (TreeEnsemble.link).
+def _xgboost_poisson_estimator(binary):
+    return xgb.XGBRegressor(
+        objective="count:poisson", n_estimators=12, max_depth=4, learning_rate=0.3, random_state=0
+    )
+
+
+def _xgboost_logistic_regression_estimator(binary):
+    return xgb.XGBRegressor(
+        objective="reg:logistic", n_estimators=12, max_depth=4, learning_rate=0.3, random_state=0
+    )
+
+
+def _lightgbm_gamma_estimator(binary):
+    import lightgbm as lgb
+
+    return lgb.LGBMRegressor(objective="gamma", n_estimators=25, max_depth=4, verbose=-1)
+
+
+def _lightgbm_random_forest_estimator(binary):
+    # boosting_type="rf" averages margins and keeps the objective's link on top
+    import lightgbm as lgb
+
+    cls = lgb.LGBMClassifier if binary else lgb.LGBMRegressor
+    return cls(
+        boosting_type="rf", objective="binary" if binary else "poisson",
+        n_estimators=25, max_depth=4, subsample=0.8, subsample_freq=1, verbose=-1,
+    )
+
+
+def _hist_gradient_boosting_poisson_estimator(binary):
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    return HistGradientBoostingRegressor(loss="poisson", max_iter=25, max_depth=4)
+
+
+def _positive_target(y):
+    return np.exp(0.5 * y)  # valid for Poisson / gamma / Tweedie objectives
+
+
+def _unit_interval_target(y):
+    return 1.0 / (1.0 + np.exp(-y))  # valid for reg:logistic
+
+
+# regression families whose objective restricts the target's range
+_TARGET_TRANSFORMS = {
+    _xgboost_poisson_estimator: _positive_target,
+    _lightgbm_gamma_estimator: _positive_target,
+    _lightgbm_random_forest_estimator: _positive_target,
+    _hist_gradient_boosting_poisson_estimator: _positive_target,
+    _xgboost_logistic_regression_estimator: _unit_interval_target,
+}
+
+
 def _make_fitted_model(family, binary=False, nan=False):
     """(fitted model, X, y) for a model family on the shared synthetic data."""
     X, y = _make_binary_classification_data(nan=nan) if binary else _make_regression_data(nan=nan)
     if nan:
         assert np.isnan(X).any()
+    if not binary and family in _TARGET_TRANSFORMS:
+        y = _TARGET_TRANSFORMS[family](y)
     return family(binary).fit(X, y), X, y
 
 
-# (id, family, binary, nan) -- every supported ensemble type; NaN-containing
-# data only for the NaN-capable families (RF / ExtraTrees reject NaN inputs).
+# (id, family, binary, nan) -- every supported ensemble type and link (identity,
+# sigmoid, exp); NaN-containing data only for the NaN-capable families (scikit-learn
+# RF / ExtraTrees reject NaN inputs).
 _MODELS = [
     ("xgb-reg", _xgboost_estimator, False, False),
     ("xgb-bin", _xgboost_estimator, True, False),
@@ -126,6 +184,12 @@ _MODELS = [
     ("rf-bin", _random_forest_estimator, True, False),
     ("et-reg", _extra_trees_estimator, False, False),
     ("et-bin", _extra_trees_estimator, True, False),
+    ("xgb-poisson-nan", _xgboost_poisson_estimator, False, True),
+    ("xgb-logistic-reg", _xgboost_logistic_regression_estimator, False, False),
+    ("lgbm-gamma", _lightgbm_gamma_estimator, False, False),
+    ("lgbm-rf-poisson-nan", _lightgbm_random_forest_estimator, False, True),
+    ("lgbm-rf-bin", _lightgbm_random_forest_estimator, True, False),
+    ("hist-poisson", _hist_gradient_boosting_poisson_estimator, False, False),
 ]
 
 
@@ -298,13 +362,46 @@ def test_predict_matches_native(family, binary, nan):
     # (mean P(class 1) for classifiers), for every supported family and NaN data.
     # This guards input-precision handling -- XGBoost routes splits on float32-cast
     # inputs, so `prepare_input` rounds to match (a float64 compare would flip
-    # boundary rows to different leaves) -- and the additive standardization of the
-    # averaging forests (RandomForest / ExtraTrees).
+    # boundary rows to different leaves) -- the additive standardization of the
+    # averaging forests (RandomForest / ExtraTrees / LightGBM rf), and the link
+    # (exp for log-link objectives, sigmoid for reg:logistic).
     model, X, _ = _make_fitted_model(family, binary, nan)
     native = model.predict_proba(X)[:, 1] if binary else model.predict(X)
     np.testing.assert_allclose(
         FastEFPI(model, approach="fast").predict(X), native, atol=SKLEARN_ATOL, rtol=SKLEARN_ATOL
     )
+
+
+@pytest.mark.parametrize(
+    "library,params,target,match",
+    [
+        pytest.param("xgb", dict(objective="binary:hinge"), "binary", "hinge", id="xgb-hinge"),
+        pytest.param("xgb", dict(objective="binary:logitraw"), "binary", "logitraw", id="xgb-logitraw"),
+        pytest.param("lgbm", dict(sigmoid=2.0), "binary", "sigmoid_alpha", id="lgbm-sigmoid-scale"),
+        pytest.param("lgbm", dict(objective="cross_entropy_lambda"), "unit", "logarithm_one_plus_exp", id="lgbm-xentlambda"),
+        pytest.param("lgbm", dict(reg_sqrt=True), "positive", "signed_square", id="lgbm-reg-sqrt"),
+    ],
+)
+def test_unsupported_output_transform_rejected(library, params, target, match):
+    # Output transforms other than identity / sigmoid / exp must fail at load, not be
+    # silently scored on the wrong (margin) scale.
+    from treesweeper import load_model
+
+    binary = target == "binary"
+    if library == "xgb":
+        cls = xgb.XGBClassifier if binary else xgb.XGBRegressor
+    else:
+        import lightgbm as lgb
+
+        cls = lgb.LGBMClassifier if binary else lgb.LGBMRegressor
+        params = dict(params, verbose=-1)
+    X, y = _make_binary_classification_data() if binary else _make_regression_data()
+    if target == "unit":
+        y = _unit_interval_target(y)
+    elif target == "positive":
+        y = _positive_target(y)
+    with pytest.raises(NotImplementedError, match=match):
+        load_model(cls(n_estimators=3, max_depth=2, **params).fit(X, y))
 
 
 @pytest.mark.parametrize("family,binary", [(_random_forest_estimator, False), (_extra_trees_estimator, True)], ids=["rf-reg", "et-bin"])
