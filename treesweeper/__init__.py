@@ -1,7 +1,8 @@
 """treesweeper -- fast expected feature permutation importance and PDP for tree ensembles.
 
 Supports XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest /
-ExtraTrees; numerical features, regression and binary classification.
+ExtraTrees; numerical features (also in models with categorical splits), regression and
+binary classification.
 
 The single entry point is :class:`FastEFPI` (or the functional :func:`permutation_importance`
 / :func:`partial_dependence`), which dispatches to one of two interchangeable engines via

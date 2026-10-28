@@ -62,6 +62,7 @@ from treesweeper.algorithms.numba_forest import (
     LINK_IDS,
     MODE_EFPI,
     NumbaEngineBase,
+    _category_goes_left,
     _fused_loss_spec,
     _link_value,
     _loss_value,
@@ -73,7 +74,8 @@ from treesweeper.algorithms.numba_forest import (
 @njit(cache=True)
 def _sweep_feature(
     X, i, f, s, base, entry_nodes, actual_leaves,
-    feature, threshold, left, right, default_left, leaf_value, node_bin, op_le,
+    feature, threshold, left, right, default_left, leaf_value,
+    category_offsets, category_values, node_bin, op_le,
     supports_nan, pend_node, pend_bin, row,
 ):
     """Sweep one (row, feature) group and leave the full margin-per-bin vector in
@@ -82,7 +84,8 @@ def _sweep_feature(
     (the walk above it is ``f``-independent, so every conditional walk can start
     there); ``actual_leaves[e]`` that pair's actual leaf. ``row`` is zeroed here,
     deltas land in ``row[bin + 1]`` and are prefix-summed on top of the seed.
-    With no incident pairs every bin is the plain ``base``."""
+    With no incident pairs every bin is the plain ``base``. ``f`` is numerical
+    (only those are swept); other nodes may be categorical splits (NaN threshold)."""
     n_cols = s + 2 if supports_nan else s + 1
     for b in range(n_cols):
         row[b] = 0.0
@@ -104,12 +107,15 @@ def _sweep_feature(
                 node = left[node]
             else:
                 x = X[i, fv]
+                th = threshold[node]
                 if x != x:
                     go_left = default_left[node] != 0
+                elif category_offsets is not None and th != th:  # categorical split
+                    go_left = _category_goes_left(x, node, category_offsets, category_values)
                 elif op_le:
-                    go_left = x <= threshold[node]
+                    go_left = x <= th
                 else:
-                    go_left = x < threshold[node]
+                    go_left = x < th
                 node = left[node] if go_left else right[node]
             fv = feature[node]
         current_leaf = leaf_value[node]
@@ -138,12 +144,15 @@ def _sweep_feature(
                         node = left[node]
                 else:
                     x = X[i, fv]
+                    th = threshold[node]
                     if x != x:
                         go_left = default_left[node] != 0
+                    elif category_offsets is not None and th != th:  # categorical split
+                        go_left = _category_goes_left(x, node, category_offsets, category_values)
                     elif op_le:
-                        go_left = x <= threshold[node]
+                        go_left = x <= th
                     else:
-                        go_left = x < threshold[node]
+                        go_left = x < th
                     node = left[node] if go_left else right[node]
                 fv = feature[node]
             new_leaf = leaf_value[node]
@@ -159,12 +168,15 @@ def _sweep_feature(
                     go_left = default_left[node] != 0
                 else:
                     x = X[i, fv]
+                    th = threshold[node]
                     if x != x:
                         go_left = default_left[node] != 0
+                    elif category_offsets is not None and th != th:  # categorical split
+                        go_left = _category_goes_left(x, node, category_offsets, category_values)
                     elif op_le:
-                        go_left = x <= threshold[node]
+                        go_left = x <= th
                     else:
-                        go_left = x < threshold[node]
+                        go_left = x < th
                 node = left[node] if go_left else right[node]
                 fv = feature[node]
             nan_corr += leaf_value[node] - actual_leaf
@@ -181,6 +193,7 @@ def _sweep_feature(
 def path_sweep_fused_kernel(
     X, y,
     root_of_tree, feature, threshold, left, right, default_left, leaf_value,
+    category_offsets, category_values,
     node_bin, op_le, supports_nan, base_score, max_path,
     s_of, bin_offsets, feature_mask, max_cols,
     mode, weights_flat, loss_id, param, link_id,
@@ -239,12 +252,15 @@ def path_sweep_fused_kernel(
                     m += 1
                     counts[fv] += 1
                 x = X[i, fv]
+                th = threshold[node]
                 if x != x:
                     go_left = default_left[node] != 0
+                elif category_offsets is not None and th != th:  # categorical split
+                    go_left = _category_goes_left(x, node, category_offsets, category_values)
                 elif op_le:
-                    go_left = x <= threshold[node]
+                    go_left = x <= th
                 else:
-                    go_left = x < threshold[node]
+                    go_left = x < th
                 node = left[node] if go_left else right[node]
                 fv = feature[node]
             tree_leaf[t] = leaf_value[node]
@@ -284,6 +300,7 @@ def path_sweep_fused_kernel(
             _sweep_feature(
                 X, i, f, s, margin, sorted_entry[lo:hi], sorted_leaf[lo:hi],
                 feature, threshold, left, right, default_left, leaf_value,
+                category_offsets, category_values,
                 node_bin, op_le, supports_nan, pend_node, pend_bin, row,
             )
             offset = bin_offsets[f]
@@ -304,6 +321,7 @@ def path_sweep_fused_kernel(
 def path_sweep_matrix_kernel(
     X, f, s, tree_mask, full_margin,
     root_of_tree, feature, threshold, left, right, default_left, leaf_value,
+    category_offsets, category_values,
     node_bin, op_le, supports_nan, max_path,
     M,
 ):
@@ -330,12 +348,15 @@ def path_sweep_matrix_kernel(
                 if fv == f and entry < 0:
                     entry = node
                 x = X[i, fv]
+                th = threshold[node]
                 if x != x:
                     go_left = default_left[node] != 0
+                elif category_offsets is not None and th != th:  # categorical split
+                    go_left = _category_goes_left(x, node, category_offsets, category_values)
                 elif op_le:
-                    go_left = x <= threshold[node]
+                    go_left = x <= th
                 else:
-                    go_left = x < threshold[node]
+                    go_left = x < th
                 node = left[node] if go_left else right[node]
                 fv = feature[node]
             if entry >= 0:  # f is on this row's path in this tree
@@ -345,6 +366,7 @@ def path_sweep_matrix_kernel(
         _sweep_feature(
             X, i, f, s, full_margin[i], entry_buf[:count], leaf_buf[:count],
             feature, threshold, left, right, default_left, leaf_value,
+            category_offsets, category_values,
             node_bin, op_le, supports_nan, pend_node, pend_bin, M[i],
         )
 

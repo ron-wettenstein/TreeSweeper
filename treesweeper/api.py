@@ -173,7 +173,8 @@ class FastEFPI:
         For a row-linear ``metric`` (MSE, MAE, LogLoss, Accuracy, R2, Recall) this is the
         exact closed-form expectation over all permutations. Non-row-linear metrics (F1,
         Precision, AUCROC) use the sampled estimator and require ``repetitions``. ``metric``
-        defaults to ``LogLoss`` for classifiers and ``MSE`` for regressors."""
+        defaults to ``LogLoss`` for classifiers and ``MSE`` for regressors. Features split
+        only categorically are not swept and are absent from the result."""
         return self._resolve(np.shape(X)[0]).permutation_importance(
             X, y, metric=metric, repetitions=repetitions, random_state=random_state
         )
@@ -181,7 +182,8 @@ class FastEFPI:
     def pdp(self, X, features=None, centered: bool = True) -> dict[int, PDPResult]:
         """Full-resolution partial dependence ``{feature: PDPResult}`` (every split point).
 
-        ``features`` restricts the computed set (default: all features with splits);
+        ``features`` restricts the computed set (default: all features with numerical
+        splits -- categorical features are not swept);
         ``centered`` subtracts the mean prediction. Returns values -- call
         :meth:`PDPResult.plot` to render one with matplotlib."""
         return self._resolve(np.shape(X)[0]).pdp(X, features=features, centered=centered)

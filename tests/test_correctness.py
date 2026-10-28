@@ -140,6 +140,49 @@ def _hist_gradient_boosting_poisson_estimator(binary):
     return HistGradientBoostingRegressor(loss="poisson", max_iter=25, max_depth=4)
 
 
+# Categorical-split models: column CATEGORICAL_FEATURE holds integer category codes and
+# is split categorically (never swept); every other feature is numerical and swept.
+CATEGORICAL_FEATURE = 1
+
+
+def _with_categorical_column(X):
+    """Bucket column CATEGORICAL_FEATURE into codes 0..7 (NaN kept), so the categories
+    carry the signal the targets were built from (non-monotone for the regression)."""
+    X = X.copy()
+    column = X[:, CATEGORICAL_FEATURE]
+    codes = np.digitize(column, [-1.5, -0.8, -0.3, 0.0, 0.3, 0.8, 1.5]).astype(np.float64)
+    X[:, CATEGORICAL_FEATURE] = np.where(np.isnan(column), np.nan, codes)
+    return X
+
+
+def _xgboost_categorical_estimator(binary):
+    cls = xgb.XGBClassifier if binary else xgb.XGBRegressor
+    feature_types = ["c" if f == CATEGORICAL_FEATURE else "q" for f in range(5)]
+    return cls(
+        n_estimators=12, max_depth=4, learning_rate=0.3, random_state=0,
+        enable_categorical=True, feature_types=feature_types,
+    )
+
+
+def _lightgbm_categorical_estimator(binary):
+    return _lightgbm_estimator(binary)  # categorical via the fit parameter (_FIT_PARAMS)
+
+
+def _hist_gradient_boosting_categorical_estimator(binary):
+    from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+    cls = HistGradientBoostingClassifier if binary else HistGradientBoostingRegressor
+    return cls(max_iter=25, max_depth=4, categorical_features=[CATEGORICAL_FEATURE])
+
+
+_CATEGORICAL_FAMILIES = (
+    _xgboost_categorical_estimator,
+    _lightgbm_categorical_estimator,
+    _hist_gradient_boosting_categorical_estimator,
+)
+_FIT_PARAMS = {_lightgbm_categorical_estimator: dict(categorical_feature=[CATEGORICAL_FEATURE])}
+
+
 def _positive_target(y):
     return np.exp(0.5 * y)  # valid for Poisson / gamma / Tweedie objectives
 
@@ -165,12 +208,14 @@ def _make_fitted_model(family, binary=False, nan=False):
         assert np.isnan(X).any()
     if not binary and family in _TARGET_TRANSFORMS:
         y = _TARGET_TRANSFORMS[family](y)
-    return family(binary).fit(X, y), X, y
+    if family in _CATEGORICAL_FAMILIES:
+        X = _with_categorical_column(X)
+    return family(binary).fit(X, y, **_FIT_PARAMS.get(family, {})), X, y
 
 
 # (id, family, binary, nan) -- every supported ensemble type and link (identity,
-# sigmoid, exp); NaN-containing data only for the NaN-capable families (scikit-learn
-# RF / ExtraTrees reject NaN inputs).
+# sigmoid, exp), and categorical splits for every library that has them; NaN-containing
+# data only for the NaN-capable families (scikit-learn RF / ExtraTrees reject NaN inputs).
 _MODELS = [
     ("xgb-reg", _xgboost_estimator, False, False),
     ("xgb-bin", _xgboost_estimator, True, False),
@@ -190,6 +235,12 @@ _MODELS = [
     ("lgbm-rf-poisson-nan", _lightgbm_random_forest_estimator, False, True),
     ("lgbm-rf-bin", _lightgbm_random_forest_estimator, True, False),
     ("hist-poisson", _hist_gradient_boosting_poisson_estimator, False, False),
+    ("xgb-cat-reg-nan", _xgboost_categorical_estimator, False, True),
+    ("xgb-cat-bin", _xgboost_categorical_estimator, True, False),
+    ("lgbm-cat-reg-nan", _lightgbm_categorical_estimator, False, True),
+    ("lgbm-cat-bin", _lightgbm_categorical_estimator, True, False),
+    ("hist-cat-reg", _hist_gradient_boosting_categorical_estimator, False, False),
+    ("hist-cat-bin", _hist_gradient_boosting_categorical_estimator, True, False),
 ]
 
 
@@ -199,6 +250,7 @@ def _to_pytest_params(models):
 
 _ALL_MODEL_CASES = _to_pytest_params(_MODELS)
 _BINARY_MODEL_CASES = _to_pytest_params([m for m in _MODELS if m[2]])
+_CATEGORICAL_MODEL_CASES = _to_pytest_params([m for m in _MODELS if m[1] in _CATEGORICAL_FAMILIES])
 
 
 # --------------------------------------------------------------------------- #
@@ -402,6 +454,24 @@ def test_unsupported_output_transform_rejected(library, params, target, match):
         y = _positive_target(y)
     with pytest.raises(NotImplementedError, match=match):
         load_model(cls(n_estimators=3, max_depth=2, **params).fit(X, y))
+
+
+@pytest.mark.parametrize("family,binary,nan", _CATEGORICAL_MODEL_CASES)
+def test_categorical_features_not_swept(family, binary, nan):
+    # Categorical splits are parsed and routed like the native model (the matrix tests
+    # above check the numbers). The categorical feature has no order to sweep, so it is
+    # absent from the results, while every numerical feature is still explained.
+    from treesweeper import load_model
+
+    model, X, y = _make_fitted_model(family, binary, nan)
+    ensemble = load_model(model)
+    assert any(tree.is_categorical.any() for tree in ensemble.trees)
+    assert ensemble.categorical_features == [CATEGORICAL_FEATURE]
+    swept = ensemble.features_with_splits()
+    assert swept and CATEGORICAL_FEATURE not in swept
+    explainer = FastEFPI(model, approach="fast")
+    assert sorted(explainer.pdp(X)) == swept
+    assert sorted(explainer.permutation_importance(X, y)) == swept
 
 
 @pytest.mark.parametrize("family,binary", [(_random_forest_estimator, False), (_extra_trees_estimator, True)], ids=["rf-reg", "et-bin"])

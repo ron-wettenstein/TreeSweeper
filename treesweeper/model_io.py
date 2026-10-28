@@ -2,8 +2,10 @@
 (structural analysis; prediction goes through its float64 treelite rebuild).
 
 Supported: XGBoost, LightGBM, scikit-learn HistGradientBoosting, and scikit-learn
-RandomForest / ExtraTrees — regression and binary classification, numerical features
-(missing values via learned default directions). Gradient-boosted models are already
+RandomForest / ExtraTrees — regression and binary classification (missing values via
+learned default directions). Categorical splits are parsed and routed like the native
+model, but only numerically split features are swept (see
+``TreeEnsemble.splits_by_feature``). Gradient-boosted models are already
 additive (sum-of-trees). Averaging ensembles (RandomForest / ExtraTrees, LightGBM's
 ``rf`` mode) are converted to the same additive form by
 :func:`_standardize_averaging_ensemble`, so the rest of the pipeline is identical. The
@@ -142,12 +144,16 @@ def _restore_hist_gradient_boosting_log_link(model, j: dict) -> None:
         j["postprocessor"] = "exponential"
 
 
+def _is_categorical_node(nd: dict) -> bool:
+    return nd.get("node_type") == "categorical_test_node" or "category_list" in nd
+
+
 def _model_comparison_op(j: dict) -> str:
     ops = {
         nd.get("comparison_op", "<")
         for t in j["trees"]
         for nd in t["nodes"]
-        if "split_feature_id" in nd
+        if "split_feature_id" in nd and not _is_categorical_node(nd)
     }
     if not ops:
         return "<"
@@ -172,6 +178,8 @@ def _extract_trees(tl_json: dict) -> list[Tree]:
         default_left = np.zeros(n, dtype=bool)
         leaf_value = np.zeros(n, dtype=np.float64)
         parent = np.full(n, -1, dtype=np.int64)
+        is_categorical = np.zeros(n, dtype=bool)
+        categories_of_node: dict[int, list[int]] = {}
 
         for nd in nodes:
             i = idmap[nd["node_id"]]
@@ -183,20 +191,52 @@ def _extract_trees(tl_json: dict) -> list[Tree]:
                     )
                 leaf_value[i] = float(val)
                 continue
-            if nd.get("node_type") == "categorical_test_node" or "category_list" in nd:
-                raise NotImplementedError("Categorical splits are not supported in v1.")
             feature[i] = int(nd["split_feature_id"])
-            threshold[i] = float(nd["threshold"])
             l = idmap[nd["left_child"]]
             r = idmap[nd["right_child"]]
+            default_left[i] = bool(nd.get("default_left", False))
+            if _is_categorical_node(nd):
+                # Normalize to "listed categories go left": a list routed right (XGBoost)
+                # swaps the children and flips the NaN direction -- same routing.
+                if nd.get("category_list_right_child", False):
+                    l, r = r, l
+                    default_left[i] = not default_left[i]
+                is_categorical[i] = True
+                threshold[i] = np.nan
+                categories_of_node[i] = sorted({int(c) for c in nd["category_list"]})
+            else:
+                threshold[i] = float(nd["threshold"])
             left[i] = l
             right[i] = r
-            default_left[i] = bool(nd.get("default_left", False))
             parent[l] = i
             parent[r] = i
 
-        trees.append(Tree(feature, threshold, left, right, default_left, leaf_value, parent))
+        category_counts = np.zeros(n, dtype=np.int64)
+        for i, categories in categories_of_node.items():
+            category_counts[i] = len(categories)
+        category_offsets = np.concatenate(([0], np.cumsum(category_counts)))
+        category_values = np.array(
+            [c for i in sorted(categories_of_node) for c in categories_of_node[i]],
+            dtype=np.int64,
+        )
+        trees.append(Tree(
+            feature, threshold, left, right, default_left, leaf_value, parent,
+            is_categorical, category_offsets, category_values,
+        ))
+    _check_split_kinds(trees)
     return trees
+
+
+def _check_split_kinds(trees: list[Tree]) -> None:
+    """A feature must be split either numerically (swept) or categorically (not swept,
+    its splits are plain routing) -- never both, which no supported library produces."""
+    numerical = {int(f) for t in trees for f in t.feature[(t.feature >= 0) & ~t.is_categorical]}
+    categorical = {int(f) for t in trees for f in t.feature[t.is_categorical]}
+    mixed = numerical & categorical
+    if mixed:
+        raise NotImplementedError(
+            f"Features {sorted(mixed)} have both numerical and categorical splits."
+        )
 
 
 def _infer_task(task_type: str) -> str:
