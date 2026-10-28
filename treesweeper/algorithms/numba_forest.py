@@ -108,12 +108,12 @@ class NumbaForestData:
         # per-feature sorted distinct thresholds, straight from the flat arrays
         # (equals ensemble.distinct_thresholds without the python node walk)
         split_mask = (self.feature >= 0) & ~is_categorical
-        self.features = [int(f) for f in np.unique(self.feature[split_mask])]
+        self.numerical_features = [int(f) for f in np.unique(self.feature[split_mask])]
         self.thresholds = {
-            f: np.unique(self.threshold[self.feature == f]) for f in self.features
+            f: np.unique(self.threshold[self.feature == f]) for f in self.numerical_features
         }
         node_bin = np.zeros(self.feature.shape[0], dtype=np.int32)
-        for f in self.features:
+        for f in self.numerical_features:
             mask = self.feature == f
             # exact float match: both arrays come from the same float64 source
             node_bin[mask] = np.searchsorted(self.thresholds[f], self.threshold[mask])
@@ -281,7 +281,7 @@ class NumbaEngineBase:
         n_features = ensemble.n_features
         extra_bins = 2 if ensemble.supports_nan else 1
         s_of = np.zeros(n_features, dtype=np.int64)
-        for f in self.data.features:
+        for f in self.data.numerical_features:
             s_of[f] = self.data.thresholds[f].shape[0]
         n_cols_of = np.where(s_of > 0, s_of + extra_bins, 0)
         self.s_of = s_of
@@ -338,7 +338,7 @@ class NumbaEngineBase:
         n = X.shape[0]
         y = np.ascontiguousarray(y, dtype=np.float64)
         weights_flat = np.zeros(self.bin_offsets[-1], dtype=np.float64)
-        for f in self.data.features:
+        for f in self.data.numerical_features:
             offset = self.bin_offsets[f]
             n_cols = self.bin_offsets[f + 1] - offset
             counts = interval_counts(
@@ -347,7 +347,7 @@ class NumbaEngineBase:
             weights_flat[offset:offset + n_cols] = counts[:n_cols].astype(np.float64) / n
         # the swept features only: the descent also meets categorical features
         feature_mask = np.zeros(self.ens.n_features, dtype=np.uint8)
-        feature_mask[self.data.features] = 1
+        feature_mask[self.data.numerical_features] = 1
         loss_sums = np.zeros(self.ens.n_features, dtype=np.float64)
         baseline_sum = np.zeros(1, dtype=np.float64)
         full_margin = self._run_fused(
@@ -358,7 +358,7 @@ class NumbaEngineBase:
         # loss_sums[f] holds sum_i (E_if - baseline_i) over rows where f is on the
         # path; rows where it is not contribute their baseline loss unchanged.
         expected = {
-            f: float((loss_sums[f] + baseline_sum[0]) / n) for f in self.data.features
+            f: float((loss_sums[f] + baseline_sum[0]) / n) for f in self.data.numerical_features
         }
         return expected, full_margin
 
@@ -371,7 +371,7 @@ class NumbaEngineBase:
         X = self._prepared(X)
         n = X.shape[0]
         selected = [
-            f for f in self.data.features if features is None or f in features
+            f for f in self.data.numerical_features if features is None or f in features
         ]
         feature_mask = np.zeros(self.ens.n_features, dtype=np.uint8)
         for f in selected:
@@ -414,7 +414,7 @@ class NumbaEngineBase:
             d.op_le, raw_margin,
         )
         full_margin = raw_margin + d.base_score
-        for f in d.features:
+        for f in d.numerical_features:
             if features is not None and f not in features:
                 continue
             thresholds = d.thresholds[f]

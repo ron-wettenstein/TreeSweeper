@@ -144,7 +144,8 @@ class TreeEnsemble:
             self._splits = d
         return self._splits
 
-    def features_with_splits(self) -> list[int]:
+    @property
+    def numerical_features(self) -> list[int]:
         """The swept features: every feature with a numerical split (categorical features
         are excluded, see :meth:`splits_by_feature`)."""
         return sorted(self.splits_by_feature().keys())
@@ -501,7 +502,7 @@ class SplitValuePredictor:
         original_pred = gtil_predict(self.full, X)
         data = X.copy()  # shared probe buffer; only column f is mutated, restored per feature
         selected_features = [
-            f for f in self.ens.features_with_splits() if features is None or f in features
+            f for f in self.ens.numerical_features if features is None or f in features
         ]
         for f in _maybe_progress(selected_features, X.shape[0], progress_desc):
             threshold_groups = self.builder.threshold_groups(f)

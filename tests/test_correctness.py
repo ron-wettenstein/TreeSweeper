@@ -467,7 +467,7 @@ def test_categorical_features_not_swept(family, binary, nan):
     ensemble = load_model(model)
     assert any(tree.is_categorical.any() for tree in ensemble.trees)
     assert ensemble.categorical_features == [CATEGORICAL_FEATURE]
-    swept = ensemble.features_with_splits()
+    swept = ensemble.numerical_features
     assert swept and CATEGORICAL_FEATURE not in swept
     explainer = FastEFPI(model, approach="fast")
     assert sorted(explainer.pdp(X)) == swept

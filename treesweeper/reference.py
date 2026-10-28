@@ -30,7 +30,7 @@ class NaiveReference:
         return to_prediction(gtil_predict(self.ensemble.full_model(), X), self.link)
 
     def _features(self):
-        return self.ensemble.features_with_splits()
+        return self.ensemble.numerical_features
 
     def full_pdp(self, X, centered: bool = True) -> dict[int, tuple[np.ndarray, np.ndarray]]:
         """Per feature: ``(unique_values, mean_prediction - center)`` evaluated by
