@@ -36,7 +36,7 @@ def test_seed_model_matches_original(family, binary, nan):
     ens = load_model(model)
     builder = SubtreeBuilder(ens)
 
-    for feature in ens.features_with_splits():
+    for feature in ens.numerical_features:
         new_model = builder.seed_model(feature)
         old_model = builder.original_seed_alg(feature)
         Xi, probes = _probe_values(ens, X, feature)
@@ -66,5 +66,5 @@ def test_seed_model_has_fewer_trees(family, binary, nan):
     def n_trees(m):
         return len(json.loads(m.dump_as_json())["trees"])
 
-    for feature in ens.features_with_splits():
+    for feature in ens.numerical_features:
         assert n_trees(builder.seed_model(feature)) <= n_trees(builder.original_seed_alg(feature))

@@ -41,7 +41,7 @@ def efpi_exact(algo, X: np.ndarray, y: np.ndarray, metric: ScoringFunction) -> d
             )
         row_count = interval_row_counts[split_pred.interval_index]
         if row_count:  # empty intervals contribute exactly 0 -> skip the metric
-            interval_pred = to_prediction(split_pred.predictions, algo.is_classifier)
+            interval_pred = to_prediction(split_pred.predictions, algo.link)
             expected_score[split_pred.feature] += metric(y, interval_pred) * row_count / n_rows
     return {
         feature: metric.signed_importance(score - baseline_score)
@@ -71,7 +71,7 @@ def efpi_sampled(
             perms[rep] = rng.permutation(n_rows)
         permuted_bins = row_bins[perms]                                    # [reps, n]
         permuted_margins = interval_preds[np.arange(n_rows)[None, :], permuted_bins]  # gather
-        permuted_preds = to_prediction(permuted_margins, algo.is_classifier)
+        permuted_preds = to_prediction(permuted_margins, algo.link)
         score_sum = 0.0
         for rep in range(repetitions):
             score_sum += metric(y, permuted_preds[rep])

@@ -175,7 +175,7 @@ This section documents how the released implementation realizes split_v_preds (t
 
 
 Supported models
-XGBoost, LightGBM and scikit-learn HistGradientBoosting are additive GBDTs and are used directly. RandomForest and ExtraTrees are averaging ensembles and are first converted to additive form: 1/T is folded into every leaf, and a binary classifier's [p0, p1] vector leaf is collapsed to p1 (probability, identity link). After this every model is a single-output additive ensemble and everything downstream is identical. v1 scope is numerical features only, regression and binary classification; multiclass is rejected at parse time. Models are parsed via treelite.
+XGBoost, LightGBM and scikit-learn HistGradientBoosting are additive GBDTs and are used directly. RandomForest and ExtraTrees are averaging ensembles and are first converted to additive form: 1/T is folded into every leaf, and a binary classifier's [p0, p1] vector leaf is collapsed to p1 (probability, identity link). After this every model is a single-output additive ensemble and everything downstream is identical. v1 scope is numerical features only, regression and binary classification; multiclass is rejected at parse time. Models are parsed via treelite. Models with categorical splits are supported: only the swept feature f needs an order, and every other split (numerical or categorical) is f-independent routing, so the decomposition holds unchanged. Categorical features themselves are not swept.
 
 
 The seed model (this is the fix referenced in Note 1)

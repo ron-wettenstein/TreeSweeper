@@ -7,12 +7,12 @@ Why subprocesses: most of the interesting memory lives in C/C++ extensions (XGBo
 treelite GTIL, numba's JIT-compiled kernels), which Python-level tools like
 ``tracemalloc`` can't see (they only track Python object allocations). Instead each
 (dataset, table, approach) triple runs in its own fresh subprocess, and we read the
-OS-tracked peak working-set size right after it finishes (``psutil``'s
-``memory_info().peak_wset`` on Windows -- the peak RSS the OS has recorded for that
-process since it started, precise and not subject to polling-interval sampling gaps).
-Subprocess isolation also matters for *correctness*: Python (and Windows) essentially
-never return freed memory to the OS, so measuring a second task in the same process
-would see a peak inflated by the first task, not its own.
+OS-tracked peak RSS right after it finishes (``ru_maxrss`` on Linux -- the peak RSS
+the kernel has recorded for that process since it started, precise and not subject to
+polling-interval sampling gaps).
+Subprocess isolation also matters for *correctness*: Python (and Linux's allocator)
+essentially never return freed memory to the OS, so measuring a second task in the same
+process would see a peak inflated by the first task, not its own.
 
 Two numbers per (dataset, table, approach): ``peak_mb`` (the process's total peak --
 data load + model train + the one treesweeper call, including numba's one-time JIT
@@ -48,11 +48,23 @@ TABLE_NAMES = {1: "Exact EFPI", 2: "Sampled FPI (5 repeats)", 3: "Full PDP"}
 
 
 def _peak_mb(proc) -> float:
-    """OS-tracked peak RSS in MB. ``peak_wset`` is Windows-only (psutil); elsewhere
-    (no native peak counter available through psutil) falls back to current RSS,
-    which understates the true peak -- this repo's target platform is Windows."""
+    """OS-tracked peak RSS in MB. Uses psutil's Windows-only ``peak_wset`` when it is
+    present; on Linux/macOS reads the kernel's peak counter through
+    ``resource.getrusage`` (``ru_maxrss``). Both are running maxima over the process
+    lifetime, so -- because each measurement runs in its own fresh subprocess -- they
+    capture transient peaks (e.g. the O(nTK) repeats cache, freed before the call
+    returns) that a plain current-RSS reading would miss. Only if neither peak counter
+    is reachable do we fall back to current RSS, which understates the true peak."""
     mem = proc.memory_info()
-    peak_bytes = getattr(mem, "peak_wset", None) or mem.rss
+    peak_bytes = getattr(mem, "peak_wset", None)
+    if peak_bytes is None:
+        try:
+            import resource
+            ru_maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # ru_maxrss units: bytes on macOS, kilobytes on Linux.
+            peak_bytes = ru_maxrss if sys.platform == "darwin" else ru_maxrss * 1024
+        except Exception:
+            peak_bytes = mem.rss
     return peak_bytes / 1e6
 
 

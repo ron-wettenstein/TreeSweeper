@@ -18,8 +18,10 @@ import pytest
 import xgboost as xgb
 
 from test_correctness import (  # reuse the shared data/model makers and case matrices
+    CATEGORICAL_FEATURE,
     _ALL_MODEL_CASES,
     _BINARY_MODEL_CASES,
+    _CATEGORICAL_MODEL_CASES,
     _make_fitted_model,
     _make_regression_data,
     _xgboost_estimator,
@@ -68,6 +70,23 @@ def _assert_dict_close(a: dict, b: dict, atol: float):
 @pytest.mark.parametrize("family,binary,nan", _ALL_MODEL_CASES)
 def test_engine_matches_fast(approach, family, binary, nan):
     model, X, y = _make_fitted_model(family, binary, nan)
+    _assert_engine_matches_fast(model, approach, X, y, binary)
+
+
+@pytest.mark.parametrize("approach", ENGINES)
+@pytest.mark.parametrize("family,binary,nan", _CATEGORICAL_MODEL_CASES)
+def test_engine_categorical_edge_values_match_fast(approach, family, binary, nan):
+    # The compiled engine re-implements GTIL's categorical test: NaN takes the default
+    # direction, a value outside [0, 2**32 - 1] matches no category, and any other is
+    # truncated to its integer category. Probe those edges plus unseen categories.
+    model, X, y = _make_fitted_model(family, binary, nan)
+    edge_values = [np.nan, -1.0, -0.5, -0.0, 0.7, 3.9, 7.0, 8.0, 99.0, 2.0**32, np.inf]
+    X_edge = X.copy()
+    X_edge[:, CATEGORICAL_FEATURE] = np.resize(edge_values, X.shape[0])
+    _assert_engine_matches_fast(model, approach, X_edge, y, binary)
+
+
+def _assert_engine_matches_fast(model, approach, X, y, binary):
     engine = FastEFPI(model, approach=approach)
     reference = FastEFPI(model, approach="fast")
 

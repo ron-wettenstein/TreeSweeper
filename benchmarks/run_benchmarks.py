@@ -362,22 +362,25 @@ def main():
               f"naive_efpi={naive_mode}, pdp={pdp_mode}) ===")
         model = train_xgb(X_df, y, task, n_estimators=args.trees, max_depth=args.depth)
 
+        # Each dataset streams all three tables' rows as it finishes. The three rows have
+        # different columns, so each is printed with its own labeled header (via
+        # _print_table on the single row) rather than as a bare, unlabeled line.
         row1 = bench_exact_efpi(name, model, X_df, y, task, naive_mode,
                                  run_slow=args.run_slow_naive_approaches)
         table1.append(row1)
-        _print_row(row1, T1_FIELDS, T1_FORMATS)
+        _print_table("Table 1: Exact EFPI", [row1], T1_FIELDS, T1_FORMATS)
         _append_row_csv(csv_paths[1], row1, T1_FIELDS)
         _append_row_csv(csv_paths["est"], row1, TE_FIELDS)  # same row, estimation columns
 
         row2 = bench_fpi_repeats(name, model, X_df, y, task, args.repeats, args.seed)
         table2.append(row2)
-        _print_row(row2, T2_FIELDS, T2_FORMATS)
+        _print_table("Table 2: Sampled FPI (5 repeats)", [row2], T2_FIELDS, T2_FORMATS)
         _append_row_csv(csv_paths[2], row2, T2_FIELDS)
 
         row3 = bench_full_pdp(name, model, X_df, task, pdp_mode,
                                run_slow=args.run_slow_naive_approaches)
         table3.append(row3)
-        _print_row(row3, T3_FIELDS, T3_FORMATS)
+        _print_table("Table 3: Full PDP", [row3], T3_FIELDS, T3_FORMATS)
         _append_row_csv(csv_paths[3], row3, T3_FIELDS)
 
     _print_table("Table 1: Exact EFPI", table1, T1_FIELDS, T1_FORMATS)

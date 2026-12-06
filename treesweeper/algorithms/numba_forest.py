@@ -50,6 +50,12 @@ LOSS_LOGLOSS = 2   # clipped binary cross-entropy   -> LogLoss (param = eps)
 LOSS_ACCURACY = 3  # 1[(p >= param) == y]           -> Accuracy (param = threshold)
 LOSS_TP = 4        # 1[p >= 0.5 and y == 1]         -> Recall numerator
 
+# inverse links applied to the margin in-kernel (ids for TreeEnsemble.link)
+LINK_IDENTITY = 0
+LINK_SIGMOID = 1
+LINK_EXP = 2
+LINK_IDS = {"identity": LINK_IDENTITY, "sigmoid": LINK_SIGMOID, "exp": LINK_EXP}
+
 
 # --------------------------------------------------------------------------- #
 # Flat forest + per-feature threshold tables
@@ -60,6 +66,15 @@ class NumbaForestData:
     All trees are concatenated; child ids are global. ``node_bin[v]`` is the
     index of split node ``v``'s threshold within ``thresholds[feature[v]]``
     (its own feature's sorted distinct thresholds).
+
+    A categorical split keeps ``Tree``'s NaN threshold, which is how the kernels
+    recognize it; its sorted left-going categories are
+    ``category_values[category_offsets[v]:category_offsets[v + 1]]``. Both are
+    ``None`` for a model without categorical splits: numba prunes the kernels'
+    ``category_offsets is not None`` branch at compile time for that argument type,
+    so the numerical hot loop keeps no categorical lookup call (which costs ~15% in
+    the loop even when never taken). Categorical features are never swept, so they
+    get no thresholds / ``node_bin``.
     """
 
     def __init__(self, ensemble: TreeEnsemble):
@@ -74,7 +89,7 @@ class NumbaForestData:
         self.n_trees = len(trees)
         self.root_of_tree = offsets[:-1].astype(np.int32)
         self.feature = cat("feature").astype(np.int32)          # -1 at leaves
-        self.threshold = cat("threshold").astype(np.float64)
+        self.threshold = cat("threshold").astype(np.float64)    # NaN at categorical splits
         left, right = cat("left"), cat("right")
         self.left = np.where(left >= 0, left + per_node_offset, -1).astype(np.int32)
         self.right = np.where(right >= 0, right + per_node_offset, -1).astype(np.int32)
@@ -82,16 +97,23 @@ class NumbaForestData:
         self.leaf_value = cat("leaf_value").astype(np.float64)
         self.op_le = ensemble.comparison_op == "<="
         self.base_score = float(sum(ensemble.base_scores)) if ensemble.base_scores else 0.0
+        is_categorical = cat("is_categorical")
+        self.category_offsets: Optional[np.ndarray] = None
+        self.category_values: Optional[np.ndarray] = None
+        if is_categorical.any():
+            category_counts = np.concatenate([np.diff(t.category_offsets) for t in trees])
+            self.category_offsets = np.concatenate(([0], np.cumsum(category_counts))).astype(np.int64)
+            self.category_values = cat("category_values").astype(np.int64)
 
         # per-feature sorted distinct thresholds, straight from the flat arrays
         # (equals ensemble.distinct_thresholds without the python node walk)
-        split_mask = self.feature >= 0
-        self.features = [int(f) for f in np.unique(self.feature[split_mask])]
+        split_mask = (self.feature >= 0) & ~is_categorical
+        self.numerical_features = [int(f) for f in np.unique(self.feature[split_mask])]
         self.thresholds = {
-            f: np.unique(self.threshold[self.feature == f]) for f in self.features
+            f: np.unique(self.threshold[self.feature == f]) for f in self.numerical_features
         }
         node_bin = np.zeros(self.feature.shape[0], dtype=np.int32)
-        for f in self.features:
+        for f in self.numerical_features:
             mask = self.feature == f
             # exact float match: both arrays come from the same float64 source
             node_bin[mask] = np.searchsorted(self.thresholds[f], self.threshold[mask])
@@ -117,12 +139,37 @@ class NumbaForestData:
 
 
 # --------------------------------------------------------------------------- #
-# Prediction kernel
+# Categorical routing + prediction kernel
 # --------------------------------------------------------------------------- #
+MAX_CATEGORY = float(np.iinfo(np.uint32).max)  # largest value GTIL maps to a category id
+
+
+@njit(cache=True)
+def _category_goes_left(x, node, category_offsets, category_values):
+    """Whether non-NaN ``x`` goes left at categorical split ``node``, mirroring treelite
+    GTIL: a value outside ``[0, 2**32 - 1]`` matches no category; any other is
+    truncated to its integer category and looked up in the node's sorted list."""
+    if x < 0.0 or x > MAX_CATEGORY:
+        return False
+    category = np.int64(x)
+    lo = category_offsets[node]
+    hi = category_offsets[node + 1]
+    while lo < hi:  # binary search
+        mid = (lo + hi) >> 1
+        value = category_values[mid]
+        if value == category:
+            return True
+        if value < category:
+            lo = mid + 1
+        else:
+            hi = mid
+    return False
+
+
 @njit(cache=True)
 def predict_margin_kernel(
     X, root_of_tree, feature, threshold, left, right, default_left, leaf_value,
-    op_le, out,
+    category_offsets, category_values, op_le, out,
 ):
     n = X.shape[0]
     n_trees = root_of_tree.shape[0]
@@ -133,12 +180,15 @@ def predict_margin_kernel(
             fv = feature[node]
             while fv >= 0:
                 x = X[i, fv]
+                th = threshold[node]
                 if x != x:
                     go_left = default_left[node] != 0
+                elif category_offsets is not None and th != th:  # categorical split
+                    go_left = _category_goes_left(x, node, category_offsets, category_values)
                 elif op_le:
-                    go_left = x <= threshold[node]
+                    go_left = x <= th
                 else:
-                    go_left = x < threshold[node]
+                    go_left = x < th
                 node = left[node] if go_left else right[node]
                 fv = feature[node]
             acc += leaf_value[node]
@@ -149,8 +199,17 @@ def predict_margin_kernel(
 # In-kernel consumers (used by the engine's fused kernel)
 # --------------------------------------------------------------------------- #
 @njit(inline="always")
-def _loss_value(margin, y_i, loss_id, param, apply_sigmoid):
-    p = 1.0 / (1.0 + np.exp(-margin)) if apply_sigmoid else margin
+def _link_value(margin, link_id):
+    if link_id == LINK_SIGMOID:
+        return 1.0 / (1.0 + np.exp(-margin))
+    if link_id == LINK_EXP:
+        return np.exp(margin)
+    return margin
+
+
+@njit(inline="always")
+def _loss_value(margin, y_i, loss_id, param, link_id):
+    p = _link_value(margin, link_id)
     if loss_id == LOSS_SQ:
         d = y_i - p
         return d * d
@@ -167,7 +226,7 @@ def _loss_value(margin, y_i, loss_id, param, apply_sigmoid):
 
 
 @njit(inline="always")
-def _row_efpi_score(row, n_cols, y_i, weights, loss_id, param, apply_sigmoid):
+def _row_efpi_score(row, n_cols, y_i, weights, loss_id, param, link_id):
     """Sum_b weights[b] * loss(y_i, row[b]), re-evaluating the loss only when
     the margin changes between (populated) bins -- O(prediction changes)
     transcendentals instead of O(bins)."""
@@ -179,14 +238,14 @@ def _row_efpi_score(row, n_cols, y_i, weights, loss_id, param, apply_sigmoid):
         if w != 0.0:
             margin = row[b]
             if margin != previous:
-                loss = _loss_value(margin, y_i, loss_id, param, apply_sigmoid)
+                loss = _loss_value(margin, y_i, loss_id, param, link_id)
                 previous = margin
             acc += loss * w
     return acc
 
 
 @njit(inline="always")
-def _row_pdp_accumulate(row, n_cols, acc_bins, apply_sigmoid):
+def _row_pdp_accumulate(row, n_cols, acc_bins, link_id):
     """acc_bins[b] += link(row[b]), reusing the link value while the margin is
     unchanged between adjacent bins."""
     previous = np.inf
@@ -194,7 +253,7 @@ def _row_pdp_accumulate(row, n_cols, acc_bins, apply_sigmoid):
     for b in range(n_cols):
         margin = row[b]
         if margin != previous:
-            value = 1.0 / (1.0 + np.exp(-margin)) if apply_sigmoid else margin
+            value = _link_value(margin, link_id)
             previous = margin
         acc_bins[b] += value
 
@@ -222,7 +281,7 @@ class NumbaEngineBase:
         n_features = ensemble.n_features
         extra_bins = 2 if ensemble.supports_nan else 1
         s_of = np.zeros(n_features, dtype=np.int64)
-        for f in self.data.features:
+        for f in self.data.numerical_features:
             s_of[f] = self.data.thresholds[f].shape[0]
         n_cols_of = np.where(s_of > 0, s_of + extra_bins, 0)
         self.s_of = s_of
@@ -246,27 +305,29 @@ class NumbaEngineBase:
         out = np.empty(X.shape[0], dtype=np.float64)
         predict_margin_kernel(
             X, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
-            d.default_left, d.leaf_value, d.op_le, out,
+            d.default_left, d.leaf_value, d.category_offsets, d.category_values,
+            d.op_le, out,
         )
         return out + d.base_score
 
     def _run_fused(self, X, mode, feature_mask, y, weights_flat, loss_id, param,
-                   apply_sigmoid, acc_f, baseline_out, bins_flat, inc_link, total_link):
+                   link_id, acc_f, baseline_out, bins_flat, inc_link, total_link):
         d = self.data
         full_margin = np.empty(X.shape[0], dtype=np.float64)
         self._fused_kernel(
             X, y, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
-            d.default_left, d.leaf_value, d.node_bin, d.op_le,
+            d.default_left, d.leaf_value, d.category_offsets, d.category_values,
+            d.node_bin, d.op_le,
             self.ens.supports_nan, d.base_score, d.max_path,
             self.s_of, self.bin_offsets, feature_mask, self.max_cols,
-            mode, weights_flat, loss_id, param, apply_sigmoid,
+            mode, weights_flat, loss_id, param, link_id,
             acc_f, baseline_out, bins_flat, inc_link, total_link, full_margin,
         )
         return full_margin
 
     # -- fused consumers ------------------------------------------------------ #
     def efpi_fused(
-        self, X, y, loss_id: int, param: float, apply_sigmoid: bool
+        self, X, y, loss_id: int, param: float, link_id: int
     ) -> tuple[dict[int, float], np.ndarray]:
         """Exact expected score per feature for one fused loss primitive:
         ``E_f = mean_i sum_b weight_b * loss(y_i, margin_ib)`` with bin weights
@@ -277,30 +338,32 @@ class NumbaEngineBase:
         n = X.shape[0]
         y = np.ascontiguousarray(y, dtype=np.float64)
         weights_flat = np.zeros(self.bin_offsets[-1], dtype=np.float64)
-        for f in self.data.features:
+        for f in self.data.numerical_features:
             offset = self.bin_offsets[f]
             n_cols = self.bin_offsets[f + 1] - offset
             counts = interval_counts(
                 X, f, self.data.thresholds[f], self.ens.searchsorted_side
             )
             weights_flat[offset:offset + n_cols] = counts[:n_cols].astype(np.float64) / n
-        feature_mask = np.ones(self.ens.n_features, dtype=np.uint8)
+        # the swept features only: the descent also meets categorical features
+        feature_mask = np.zeros(self.ens.n_features, dtype=np.uint8)
+        feature_mask[self.data.numerical_features] = 1
         loss_sums = np.zeros(self.ens.n_features, dtype=np.float64)
         baseline_sum = np.zeros(1, dtype=np.float64)
         full_margin = self._run_fused(
             X, MODE_EFPI, feature_mask, y, weights_flat, loss_id, param,
-            apply_sigmoid, loss_sums, baseline_sum,
+            link_id, loss_sums, baseline_sum,
             _DUMMY_F8_1D, _DUMMY_F8_1D, _DUMMY_F8_1D,
         )
         # loss_sums[f] holds sum_i (E_if - baseline_i) over rows where f is on the
         # path; rows where it is not contribute their baseline loss unchanged.
         expected = {
-            f: float((loss_sums[f] + baseline_sum[0]) / n) for f in self.data.features
+            f: float((loss_sums[f] + baseline_sum[0]) / n) for f in self.data.numerical_features
         }
         return expected, full_margin
 
     def pdp_fused(
-        self, X, apply_sigmoid: bool, features: Optional[set] = None
+        self, X, link_id: int, features: Optional[set] = None
     ) -> tuple[list[tuple[int, np.ndarray, np.ndarray]], np.ndarray]:
         """Per selected feature ``(feature, thresholds, per-bin link means)``
         (NaN bin last when supported) without materializing the margin matrix,
@@ -308,7 +371,7 @@ class NumbaEngineBase:
         X = self._prepared(X)
         n = X.shape[0]
         selected = [
-            f for f in self.data.features if features is None or f in features
+            f for f in self.data.numerical_features if features is None or f in features
         ]
         feature_mask = np.zeros(self.ens.n_features, dtype=np.uint8)
         for f in selected:
@@ -318,7 +381,7 @@ class NumbaEngineBase:
         total_link = np.zeros(1, dtype=np.float64)
         full_margin = self._run_fused(
             X, MODE_PDP, feature_mask, _DUMMY_F8_1D, _DUMMY_F8_1D, 0, 0.0,
-            apply_sigmoid, _DUMMY_F8_1D, _DUMMY_F8_1D,
+            link_id, _DUMMY_F8_1D, _DUMMY_F8_1D,
             bins_flat, incident_link, total_link,
         )
         # bins_flat holds link sums over rows where f is on the path; every other
@@ -347,10 +410,11 @@ class NumbaEngineBase:
         raw_margin = np.empty(n, dtype=np.float64)
         predict_margin_kernel(
             X, d.root_of_tree, d.feature, d.threshold, d.left, d.right,
-            d.default_left, d.leaf_value, d.op_le, raw_margin,
+            d.default_left, d.leaf_value, d.category_offsets, d.category_values,
+            d.op_le, raw_margin,
         )
         full_margin = raw_margin + d.base_score
-        for f in d.features:
+        for f in d.numerical_features:
             if features is not None and f not in features:
                 continue
             thresholds = d.thresholds[f]
@@ -359,8 +423,8 @@ class NumbaEngineBase:
             self._matrix_kernel(
                 X, f, thresholds.shape[0], d.feature_trees[f], full_margin,
                 d.root_of_tree, d.feature, d.threshold, d.left, d.right,
-                d.default_left, d.leaf_value, d.node_bin, d.op_le,
-                self.ens.supports_nan, d.max_path, margins,
+                d.default_left, d.leaf_value, d.category_offsets, d.category_values,
+                d.node_bin, d.op_le, self.ens.supports_nan, d.max_path, margins,
             )
             yield f, thresholds, margins
 

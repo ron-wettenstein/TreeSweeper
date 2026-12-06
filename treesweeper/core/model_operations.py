@@ -21,19 +21,29 @@ import treelite
 class Tree:
     """A single tree as flat arrays indexed by a contiguous node id.
 
-    Leaves are marked by ``feature == -1``.
+    Leaves are marked by ``feature == -1``. A categorical split sends a value whose
+    integer category is in its list (``category_values[category_offsets[n]:
+    category_offsets[n + 1]]``, sorted) *left*, any other non-NaN value right, and NaN
+    via ``default_left``; ``model_io`` normalizes every source library to this form.
     """
 
-    feature: np.ndarray       # int64, split feature per node, -1 at leaves
-    threshold: np.ndarray     # float64, split threshold (unused at leaves)
-    left: np.ndarray          # int64 child id, -1 at leaves
-    right: np.ndarray         # int64 child id, -1 at leaves
-    default_left: np.ndarray  # bool, NaN routing (reserved; unused in v1)
-    leaf_value: np.ndarray    # float64, leaf output (0 at internal nodes)
-    parent: np.ndarray        # int64, parent id, -1 at root
+    feature: np.ndarray           # int64, split feature per node, -1 at leaves
+    threshold: np.ndarray         # float64, numerical split threshold (NaN at categorical splits)
+    left: np.ndarray              # int64 child id, -1 at leaves
+    right: np.ndarray             # int64 child id, -1 at leaves
+    default_left: np.ndarray      # bool, NaN routing
+    leaf_value: np.ndarray        # float64, leaf output (0 at internal nodes)
+    parent: np.ndarray            # int64, parent id, -1 at root
+    is_categorical: np.ndarray    # bool, categorical split
+    category_offsets: np.ndarray  # int64 (n_nodes + 1,), CSR offsets into category_values
+    category_values: np.ndarray   # int64, left-going categories of each categorical split
 
     def is_leaf(self, n: int) -> bool:
         return self.feature[n] == -1
+
+    def categories(self, n: int) -> list[int]:
+        """Sorted left-going categories of categorical split ``n``."""
+        return self.category_values[self.category_offsets[n]:self.category_offsets[n + 1]].tolist()
 
     def path_to_root(self, n: int) -> list[int]:
         path = []
@@ -73,6 +83,7 @@ class TreeEnsemble:
         leaf_output_type: str,
         comparison_op: str = "<",
         task: str = "regression",
+        link: str = "identity",
         supports_nan: bool = True,
         input_threshold_type: str = "float64",
     ):
@@ -82,7 +93,10 @@ class TreeEnsemble:
         self.threshold_type = threshold_type
         self.leaf_output_type = leaf_output_type
         self.comparison_op = comparison_op  # "<" or "<="
-        self.task = task  # "regression" | "binary" (binary => sigmoid link)
+        self.task = task  # "regression" | "binary" (picks the default metric)
+        # Inverse link mapping the raw margin to the model's prediction:
+        # "identity" | "sigmoid" | "exp". Applied only at the metric / PDP boundary.
+        self.link = link
         self.supports_nan = supports_nan  # False: model rejects NaN inputs -> no NaN bin
         # Precision the *source* model routes splits at: XGBoost casts inputs to
         # float32, LightGBM / sklearn are float64. See `prepare_input`.
@@ -115,10 +129,13 @@ class TreeEnsemble:
         return "right" if self.comparison_op == "<" else "left"
 
     def splits_by_feature(self) -> dict[int, list[SplitNode]]:
+        """Numerical split nodes per feature. Categorical splits are left out: the sweep
+        needs an order only on the swept feature, so categorical features are never
+        swept, and their splits are just f-independent routing for every swept feature."""
         if self._splits is None:
             d: dict[int, list[SplitNode]] = {}
             for ti, t in enumerate(self.trees):
-                internal = np.where(t.feature != -1)[0]
+                internal = np.where((t.feature != -1) & ~t.is_categorical)[0]
                 for n in internal:
                     f = int(t.feature[n])
                     d.setdefault(f, []).append(
@@ -127,8 +144,16 @@ class TreeEnsemble:
             self._splits = d
         return self._splits
 
-    def features_with_splits(self) -> list[int]:
+    @property
+    def numerical_features(self) -> list[int]:
+        """The swept features: every feature with a numerical split (categorical features
+        are excluded, see :meth:`splits_by_feature`)."""
         return sorted(self.splits_by_feature().keys())
+
+    @property
+    def categorical_features(self) -> list[int]:
+        """Features split categorically; not swept, so absent from PDP / EFPI results."""
+        return sorted({int(f) for t in self.trees for f in t.feature[t.is_categorical]})
 
     def distinct_thresholds(self, feature: int) -> np.ndarray:
         """Sorted distinct split thresholds of ``feature`` -- the interval starts of
@@ -153,15 +178,20 @@ def _alloc(nodes: list) -> int:
 
 
 def _split_node(tree: Tree, orig: int, left: int, right: int) -> dict:
-    """Internal-node dict copying ``orig``'s split but pointing at new child keys."""
-    return {
+    """Internal-node dict copying ``orig``'s split but pointing at new child keys.
+    A categorical split carries its left-going ``categories`` instead of a threshold."""
+    node = {
         "leaf": False,
         "feature": int(tree.feature[orig]),
-        "threshold": float(tree.threshold[orig]),
         "default_left": bool(tree.default_left[orig]),
         "left": left,
         "right": right,
     }
+    if tree.is_categorical[orig]:
+        node["categories"] = tree.categories(orig)
+    else:
+        node["threshold"] = float(tree.threshold[orig])
+    return node
 
 
 def _copy_subtree(nodes: list, tree: Tree, slot: int, orig: int) -> None:
@@ -245,6 +275,15 @@ class SubtreeBuilder:
                 builder.start_node(key)
                 if node["leaf"]:
                     builder.leaf(node["value"])
+                elif "categories" in node:
+                    builder.categorical_test(
+                        feature_id=node["feature"],
+                        default_left=node["default_left"],
+                        category_list=node["categories"],
+                        category_list_right_child=False,  # listed categories go left
+                        left_child_key=node["left"],
+                        right_child_key=node["right"],
+                    )
                 else:
                     builder.numerical_test(
                         feature_id=node["feature"],
@@ -376,8 +415,16 @@ class SubtreeBuilder:
 # --------------------------------------------------------------------------- #
 def gtil_predict(model: treelite.Model, X: np.ndarray) -> np.ndarray:
     """Raw margin per row (pre-link). ``pred_margin=True`` is essential: it
-    bypasses sigmoid/softmax so the leaf sums remain additive."""
-    pred = treelite.gtil.predict(model, X, pred_margin=True)
+    bypasses sigmoid/softmax so the leaf sums remain additive.
+
+    ``nthread=1`` pins GTIL to a single thread. Its default is ``nthread=-1``
+    (all cores), which would make the ``"fast"`` (v1) engine implicitly
+    multi-threaded while the ``"path_sweep"`` (v2) numba engine stays
+    single-threaded -- an apples-to-oranges timing comparison whose result
+    swings with the machine's core count. Keeping v1 single-threaded matches v2
+    (and single-threaded scikit-learn), so benchmarks are like-for-like and
+    machine-independent."""
+    pred = treelite.gtil.predict(model, X, pred_margin=True, nthread=1)
     return np.asarray(pred).reshape(X.shape[0], -1)[:, 0]
 
 
@@ -455,7 +502,7 @@ class SplitValuePredictor:
         original_pred = gtil_predict(self.full, X)
         data = X.copy()  # shared probe buffer; only column f is mutated, restored per feature
         selected_features = [
-            f for f in self.ens.features_with_splits() if features is None or f in features
+            f for f in self.ens.numerical_features if features is None or f in features
         ]
         for f in _maybe_progress(selected_features, X.shape[0], progress_desc):
             threshold_groups = self.builder.threshold_groups(f)
