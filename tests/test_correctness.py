@@ -123,6 +123,21 @@ def _lightgbm_gamma_estimator(binary):
     return lgb.LGBMRegressor(objective="gamma", n_estimators=25, max_depth=4, verbose=-1)
 
 
+def _xgboost_tweedie_estimator(binary):
+    return xgb.XGBRegressor(
+        objective="reg:tweedie", tweedie_variance_power=1.5,
+        n_estimators=12, max_depth=4, learning_rate=0.3, random_state=0,
+    )
+
+
+def _lightgbm_tweedie_estimator(binary):
+    import lightgbm as lgb
+
+    return lgb.LGBMRegressor(
+        objective="tweedie", tweedie_variance_power=1.5, n_estimators=25, max_depth=4, verbose=-1
+    )
+
+
 def _lightgbm_random_forest_estimator(binary):
     # boosting_type="rf" averages margins and keeps the objective's link on top
     import lightgbm as lgb
@@ -187,6 +202,12 @@ def _positive_target(y):
     return np.exp(0.5 * y)  # valid for Poisson / gamma / Tweedie objectives
 
 
+def _zero_inflated_positive_target(y):
+    # Tweedie with 1 < power < 2 is compound Poisson-gamma: a point mass at exactly zero
+    # plus a positive continuous tail (which the gamma objective cannot fit).
+    return np.where(y < 0, 0.0, _positive_target(y))
+
+
 def _unit_interval_target(y):
     return 1.0 / (1.0 + np.exp(-y))  # valid for reg:logistic
 
@@ -195,6 +216,8 @@ def _unit_interval_target(y):
 _TARGET_TRANSFORMS = {
     _xgboost_poisson_estimator: _positive_target,
     _lightgbm_gamma_estimator: _positive_target,
+    _xgboost_tweedie_estimator: _zero_inflated_positive_target,
+    _lightgbm_tweedie_estimator: _zero_inflated_positive_target,
     _lightgbm_random_forest_estimator: _positive_target,
     _hist_gradient_boosting_poisson_estimator: _positive_target,
     _xgboost_logistic_regression_estimator: _unit_interval_target,
@@ -232,6 +255,8 @@ _MODELS = [
     ("xgb-poisson-nan", _xgboost_poisson_estimator, False, True),
     ("xgb-logistic-reg", _xgboost_logistic_regression_estimator, False, False),
     ("lgbm-gamma", _lightgbm_gamma_estimator, False, False),
+    ("xgb-tweedie-nan", _xgboost_tweedie_estimator, False, True),
+    ("lgbm-tweedie", _lightgbm_tweedie_estimator, False, False),
     ("lgbm-rf-poisson-nan", _lightgbm_random_forest_estimator, False, True),
     ("lgbm-rf-bin", _lightgbm_random_forest_estimator, True, False),
     ("hist-poisson", _hist_gradient_boosting_poisson_estimator, False, False),
@@ -422,6 +447,27 @@ def test_predict_matches_native(family, binary, nan):
     np.testing.assert_allclose(
         FastEFPI(model, approach="fast").predict(X), native, atol=SKLEARN_ATOL, rtol=SKLEARN_ATOL
     )
+
+
+@pytest.mark.parametrize(
+    "family",
+    [
+        _xgboost_poisson_estimator,
+        _xgboost_tweedie_estimator,
+        _lightgbm_gamma_estimator,
+        _lightgbm_tweedie_estimator,
+        _lightgbm_random_forest_estimator,
+        _hist_gradient_boosting_poisson_estimator,
+    ],
+    ids=["xgb-poisson", "xgb-tweedie", "lgbm-gamma", "lgbm-tweedie", "lgbm-rf-poisson", "hist-poisson"],
+)
+def test_log_link_objectives_load_exp_link(family):
+    # Log-link objectives must be scored through exp(margin). The model-matrix tests above
+    # check the numbers; this pins that each objective actually takes the exp path.
+    from treesweeper import load_model
+
+    model, _, _ = _make_fitted_model(family, binary=False)
+    assert load_model(model).link == "exp"
 
 
 @pytest.mark.parametrize(
