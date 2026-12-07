@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="TreeSweeper.png" alt="TreeSweeper logo: a broom sweeping along a decision tree's splits on feature f" width="360">
+</p>
+
 # TreeSweeper
 
 Fast **expected feature permutation importance (EFPI)** and **partial dependence plots (PDP)** for tree ensembles — XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees.
@@ -91,32 +95,10 @@ For each feature, `SplitValuePredictor` produces the full-model prediction for e
 
 PDP averages these interval predictions; EFPI weights them by how many rows fall in each interval (exact path) or gathers them under random permutations (sampled path). See `fast_fpi.txt` for the full derivation.
 
-## Correctness
-
-Everything is validated against a brute-force oracle rather than hand-checked numbers:
-
-- `NaiveReference` — re-predicts the full model on explicitly modified data (exact n-replacement expectation, sampled shuffles). The fast paths match it to ~1e-14.
-- `SklearnReference` — cross-check against `sklearn.inspection.permutation_importance` / `partial_dependence`.
-
-```bash
-python -m pytest tests/test_correctness.py -q          # full suite
-python -m pytest tests/test_correctness.py -q -k nan   # NaN tests only
-```
-
-## Package layout
-
-| Module | Responsibility |
-|---|---|
-| `api.py` | The public `FastEFPI` explainer + functional wrappers; `approach` selection |
-| `model_io.py` | Parse XGBoost / LightGBM / sklearn → treelite (via JSON) → internal `TreeEnsemble` |
-| `scoring.py` | `ScoringFunction` and all metrics (`is_row_linear` / `greater_is_better`) |
-| `core/model_operations.py` | `Tree`/`TreeEnsemble`, `SubtreeBuilder`, the `SplitValuePredictor` sweep, GTIL prediction |
-| `core/result_types.py` | `PDPResult`, the margin→prediction link, and the binning helpers |
-| `core/efpi.py`, `core/pdp.py` | Engine-agnostic EFPI (exact + sampled) and PDP consumers |
-| `algorithms/efpi_algorithm.py` | `EFPIAlgorithm` ABC (split-prediction contract + shared consumers) and `FastEFPIAlgorithm`, the `fast` engine (GTIL sweep) |
-| `algorithms/path_sweep.py`, `algorithms/numba_forest.py` | `path_sweep` engine (compiled per-row sweep) |
-| `reference.py` | `NaiveReference` (oracle) and `SklearnReference` (cross-check) |
-
 ## Scope
 
-v1 targets **numerical features**, **regression and binary classification**, across XGBoost, LightGBM, and scikit-learn HistGradientBoosting / RandomForest / ExtraTrees. Models with **categorical splits** (XGBoost `enable_categorical`, LightGBM `categorical_feature`, HistGradientBoosting `categorical_features`) are supported: the sweep needs an order only on the feature being swept, so every numerical feature gets its exact EFPI and full PDP while categorical splits simply route rows as in the native model. The categorical features themselves are not swept and are absent from the results (`load_model(model).categorical_features` lists them). One caveat: for HistGradientBoosting, a category never seen in training routes to the non-listed side rather than scikit-learn's missing-value direction (treelite's importer behavior), so explain such models on data with known categories. Multiclass is rejected at parse time. The model's output link may be identity, sigmoid, or exp; other output transforms (e.g. XGBoost `binary:hinge` / `binary:logitraw`, LightGBM `cross_entropy_lambda` / `reg_sqrt` / a scaled `sigmoid`) are rejected at parse time. Averaging ensembles (RandomForest / ExtraTrees, LightGBM `boosting_type="rf"`) are converted to an equivalent additive form (`1/T` folded into the leaves; a scikit-learn binary classifier's per-class vector leaf collapsed to the positive-class probability), so the same algorithm handles them; a scikit-learn forest classifier therefore predicts a probability with an identity link (no sigmoid), while a LightGBM rf keeps its objective's link. Missing values are supported and follow the model's learned default directions. Prediction runs in float64 for an exact additive decomposition.
+- **Tasks:** regression and binary classification. Multiclass models are rejected.
+- **Output links:** identity, sigmoid, or exp. Other output transforms are rejected (e.g. XGBoost `binary:hinge` / `binary:logitraw`, LightGBM `cross_entropy_lambda` / `reg_sqrt` / a scaled `sigmoid`).
+- **Features:** numerical features are explained. Missing values follow the model's learned default directions.
+- **Categorical splits** are routed as in the native model, so the numerical features of such models are still explained; the categorical features themselves are left out of the results. For HistGradientBoosting, use data whose categories were all seen in training: unseen categories route differently than in scikit-learn.
+- **Averaging forests** (RandomForest / ExtraTrees, LightGBM `boosting_type="rf"`) are converted to an equivalent additive model. A scikit-learn forest classifier is explained on its predicted probability (no sigmoid).
